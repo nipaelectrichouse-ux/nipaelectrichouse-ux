@@ -40,8 +40,16 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: 🤖 Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: 🤖 Android SDK (licenses + platform 36)
+        run: |
+          AH="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_HOME="$AH"
+          SDKMGR="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMGR" ]; then SDKMGR="$(ls "$AH"/cmdline-tools/*/bin/sdkmanager | head -1)"; fi
+          echo "sdkmanager: $SDKMGR"
+          yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
+          "$SDKMGR" --install "platforms;android-36" "platform-tools" > /dev/null 2>&1 || true
+          "$SDKMGR" --list_installed 2>/dev/null | head -8 || true
 
       - name: 📦 Install dependencies
         run: bun install

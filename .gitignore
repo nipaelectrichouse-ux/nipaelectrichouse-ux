@@ -61,3 +61,12 @@ server.log
 /examples/
 /mini-services/
 Caddyfile
+
+# Android (Capacitor) — শুধু বিল্ড-আউটপুট বাদ (সোর্স রিপোতে কমিট করা হয়)
+android/.gradle/
+android/build/
+android/app/build/
+android/capacitor-cordova-android-plugins/build/
+android/local.properties
+android/.idea/
+*.iml
