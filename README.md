@@ -69,8 +69,8 @@ npm i -g vercel
 vercel login
 vercel                        # প্রথম ডিপ্লয়
 # Vercel Dashboard → Settings → Environment Variables:
-#   DATABASE_URL  = mysql://...tidbcloud.../electric_shop?sslaccept=accept_invalid_certs
-#   IMGBB_API_KEY = 379f8e87c370941e1dd63db3e98755f9
+#   DATABASE_URL  = mysql://...tidbcloud.../electric_shop?sslaccept=accept_invalid_certs  (আপনার .env থেকে কপি করুন)
+#   IMGBB_API_KEY = আপনার ImgBB key (আপনার .env থেকে কপি করুন)
 vercel --prod
 ```
 
@@ -81,7 +81,7 @@ git init
 git add -A
 git commit -m "feat: offline-first electrical shop"
 git branch -M main
-git remote add origin https://github.com/<user>/nipaelectrichouse-ux.git
+git remote add origin https://github.com/nipaelectrichouse-ux/nipaelectrichouse-ux.git
 git push -u origin main        # → Actions চালু হবে, APK Artifacts-এ যাবে
 ```
 
