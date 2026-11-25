@@ -29,7 +29,8 @@ jobs:
       - name: 🟢 Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # Capacitor 8 CLI-র জন্য Node >= 22 দরকার
+          node-version: 22
 
       - name: 🥟 Setup Bun
         uses: oven-sh/setup-bun@v2
