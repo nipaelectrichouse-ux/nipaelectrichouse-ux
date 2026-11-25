@@ -35,11 +35,12 @@ jobs:
       - name: 🥟 Setup Bun
         uses: oven-sh/setup-bun@v2
 
-      - name: ☕ Setup Java (JDK 17)
+      - name: ☕ Setup Java (JDK 21)
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          # Capacitor 8 লাইব্রেরি Java 21-এ কম্পাইল হয় (VERSION_21)
+          java-version: 21
 
       - name: 🤖 Android SDK (licenses + platform 36)
         run: |
