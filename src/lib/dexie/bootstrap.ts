@@ -1,0 +1,80 @@
+// ============================================================
+// প্রথমবার চালু: phpMyAdmin dump-এর ডাটা IndexedDB-তে সিড
+// synced: false → প্রথম অনলাইন সিঙ্কেই TiDB-তে পাঠিয়ে দেওয়া হয়
+// ============================================================
+import { db } from './db';
+import { seedCategories, seedCustomers, seedItems, seedDues, seedReturns } from './seed-data';
+import type { CategoryRec, ItemRec, CustomerRec, DueRec, ReturnRec } from '@/lib/types';
+
+const now = Date.now();
+
+export async function ensureSeeded(): Promise<void> {
+  const meta = await db.syncMeta.get('seeded');
+  if (meta) return;
+
+  const ts = (s: string): number => {
+    const t = new Date(s.replace(' ', 'T')).getTime();
+    return isNaN(t) ? now : t;
+  };
+
+  const categories: CategoryRec[] = seedCategories.map(c => ({
+    id: c.id, parentId: c.parentId, nameBn: c.nameBn, nameEn: c.nameEn, colorCode: c.colorCode,
+    createdAt: c.createdAt, synced: 0, updatedAt: ts(c.createdAt), deleted: 0,
+  }));
+
+  const items: ItemRec[] = seedItems.map(i => ({
+    id: i.id, categoryId: i.categoryId, nameBn: i.nameBn, nameEn: i.nameEn, brand: i.brand,
+    rackLocation: i.rackLocation, itemSystem: i.itemSystem, wholesaleRate: Number(i.wholesaleRate),
+    electricianMargin: Number(i.electricianMargin), retailMargin: Number(i.retailMargin),
+    unitCapacity: Number(i.unitCapacity), capacityUnit: i.capacityUnit, isShortage: !!i.isShortage,
+    notes: i.notes || '', imagePath: i.imagePath || '', createdAt: i.createdAt,
+    synced: 0, updatedAt: now, deleted: 0,
+  }));
+
+  const customers: CustomerRec[] = seedCustomers.map(c => ({
+    id: c.id, name: c.name, phone: c.phone, address: c.address,
+    customerType: c.customerType, notes: c.notes || '', createdAt: c.createdAt,
+    synced: 0, updatedAt: ts(c.createdAt), deleted: 0,
+  }));
+
+  const dues: DueRec[] = seedDues.map(d => ({
+    id: d.id, customerId: d.customerId, customerName: d.customerName, customerPhone: d.customerPhone,
+    customerType: d.customerType, memoDetails: d.memoDetails, memoJson: d.memoJson,
+    totalAmount: Number(d.totalAmount), paidAmount: Number(d.paidAmount), dueAmount: Number(d.dueAmount),
+    entryDate: d.entryDate, createdAt: d.entryDate,
+    synced: 0, updatedAt: ts(d.entryDate), deleted: 0,
+  }));
+
+  const returns: ReturnRec[] = seedReturns.map(r => ({
+    id: r.id, customerId: r.customerId, customerName: r.customerName, customerPhone: r.customerPhone,
+    returnCondition: r.returnCondition, returnedItems: r.returnedItems,
+    returnedTotal: Number(r.returnedTotal), exchangedItems: r.exchangedItems,
+    exchangedTotal: Number(r.exchangedTotal), netBalance: Number(r.netBalance),
+    settledCash: Number(r.settledCash), settlementStatus: r.settlementStatus,
+    notes: r.notes || '', createdAt: r.createdAt,
+    synced: 0, updatedAt: ts(r.createdAt), deleted: 0,
+  }));
+
+  await db.transaction('rw', db.categories, db.items, db.customers, db.dues, db.returns, db.syncMeta, async () => {
+    await db.categories.bulkPut(categories);
+    await db.items.bulkPut(items);
+    await db.customers.bulkPut(customers);
+    await db.dues.bulkPut(dues);
+    await db.returns.bulkPut(returns);
+    await db.syncMeta.put({ key: 'seeded', value: 1 });
+    await db.syncMeta.put({ key: 'deviceId', value: genDeviceId() });
+  });
+}
+
+function genDeviceId(): string {
+  return 'dev_' + Math.random().toString(36).slice(2, 12);
+}
+
+export async function getDeviceId(): Promise<string> {
+  let d = await db.syncMeta.get('deviceId');
+  if (!d) {
+    d = { key: 'deviceId', value: genDeviceId() };
+    await db.syncMeta.put(d);
+  }
+  return String(d.value);
+}

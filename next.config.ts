@@ -1,0 +1,20 @@
+import type { NextConfig } from "next";
+
+// ============================================================
+// দুই মোড:
+//  • স্বাভাবিক (dev/Vercel): server + API routes (/api/sync, /api/upload)
+//  • NEXT_EXPORT=1 (Capacitor APK): output: 'export' → static out/
+//    তখন API রুট বাদ দিয়ে বিল্ড হয় (GitHub Actions দেখুন)
+// ============================================================
+const isExport = process.env.NEXT_EXPORT === "1";
+
+const nextConfig: NextConfig = {
+  output: isExport ? "export" : "standalone",
+  images: { unoptimized: true }, // অফলাইন APK-তে next/image অপ্টিমাইজার লাগে না
+  typescript: {
+    ignoreBuildErrors: true,
+  },
+  reactStrictMode: false,
+};
+
+export default nextConfig;

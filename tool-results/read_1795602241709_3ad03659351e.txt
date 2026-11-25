@@ -1,0 +1,402 @@
+  1201→                            data-bn="● <?= e($rc['name_bn']) ?>" 
+  1202→                            data-en="● <?= e($rc['name_en']) ?>">
+  1203→                        ● <?= e($rc['name_bn']) ?>
+  1204→                    </button>
+  1205→                <?php endforeach; ?>
+  1206→            </div>
+  1207→            <div id="nestedSubBarsContainer"></div>
+  1208→        </div>
+  1209→
+  1210→        <?php if ($message): ?>
+  1211→            <div class="alert alert-<?= $msg_type ?>"><?= e($message) ?></div>
+  1212→        <?php endif; ?>
+  1213→
+  1214→        <!-- আইটেম লিস্ট -->
+  1215→        <div class="items-list" id="itemsContainer">
+  1216→            <?php if (empty($items)): ?>
+  1217→                <div style="text-align: center; padding: 40px 20px; color: #64748b;">
+  1218→                    <p style="font-size: 16px; font-weight: 600;">এখনো কোনো আইটেম যোগ করা হয়নি!</p>
+  1219→                    <p style="font-size: 13px;">উপরের '+ নতুন' বাটনে ক্লিক করে আপনার দোকানের মাল যোগ করুন।</p>
+  1220→                </div>
+  1221→            <?php else: ?>
+  1222→                <?php foreach ($items as $item): 
+  1223→                    $sysLabels = [
+  1224→                        'coil' => ['bn' => 'কয়েল', 'en' => 'Coil'],
+  1225→                        'pipe' => ['bn' => 'পাইপ', 'en' => 'Pipe'],
+  1226→                        'packet' => ['bn' => 'প্যাকেট', 'en' => 'Packet'],
+  1227→                        'piece' => ['bn' => 'পিস', 'en' => 'Piece']
+  1228→                    ];
+  1229→                    $jsonItem = htmlspecialchars(json_encode($item, JSON_UNESCAPED_UNICODE), ENT_QUOTES, 'UTF-8');
+  1230→                    
+  1231→                    $catId = (int)($item['category_id'] ?? 0);
+  1232→                    $catPathBn = $catId ? getCategoryFullPath($catId, $catMap, 'bn') : '';
+  1233→                    $catPathEn = $catId ? getCategoryFullPath($catId, $catMap, 'en') : '';
+  1234→                    $catColor = $catId ? getCategoryColor($catId, $catMap) : '#64748b';
+  1235→
+  1236→                    $searchData = strtolower($item['name_bn'] . ' ' . $item['name_en'] . ' ' . $catPathBn . ' ' . $catPathEn . ' ' . $item['brand'] . ' ' . $item['rack_location'] . ' ' . ($item['notes'] ?? ''));
+  1237→
+  1238→                    $ws = (float)$item['wholesale_rate'];
+  1239→                    $retMargin = (float)$item['retail_margin'];
+  1240→                    $cap = max(0.01, (float)$item['unit_capacity']);
+  1241→
+  1242→                    $multRet = 1 + ($retMargin / 100);
+  1243→                    $retBase = $ws * $multRet;
+  1244→                    $discountPct = ($retBase > 0) ? round((($retBase - $ws) / $retBase) * 100, 1) : 0;
+  1245→
+  1246→                    $sys = $item['item_system'];
+  1247→                    $lastDate = !empty($item['updated_at']) ? $item['updated_at'] : ($item['created_at'] ?? '');
+  1248→                ?>
+  1249→                <div class="item-card" 
+  1250→                     style="--cat-color: <?= e($catColor) ?>;"
+  1251→                     data-sys="<?= e($sys) ?>" 
+  1252→                     data-catid="<?= $catId ?>"
+  1253→                     data-shortage="<?= (int)$item['is_shortage'] ?>"
+  1254→                     data-search="<?= e($searchData) ?>">
+  1255→                    
+  1256→                    <div class="card-top">
+  1257→                        <div class="item-thumb" onclick='openPhotoModal(<?= $jsonItem ?>)'>
+  1258→                            <span class="badge-sys" data-bn="<?= $sysLabels[$sys]['bn'] ?>" data-en="<?= $sysLabels[$sys]['en'] ?>">
+  1259→                                <?= $sysLabels[$sys]['bn'] ?>
+  1260→                            </span>
+  1261→                            <?php if (!empty($item['image_path']) && file_exists(__DIR__ . '/' . $item['image_path'])): ?>
+  1262→                                <img src="<?= e($item['image_path']) ?>" alt="<?= e($item['name_en']) ?>" loading="lazy">
+  1263→                                <span class="zoom-hint">🔍</span>
+  1264→                            <?php else: ?>
+  1265→                                <div style="color:#64748b; font-size:11px; text-align:center;">📷<br><span>ছবি নেই</span></div>
+  1266→                            <?php endif; ?>
+  1267→                        </div>
+  1268→
+  1269→                        <div class="item-info">
+  1270→                            <div class="item-title-row">
+  1271→                                <div class="item-name" data-bn="<?= e($item['name_bn']) ?>" data-en="<?= e($item['name_en']) ?>">
+  1272→                                    <?= e($item['name_bn']) ?>
+  1273→                                </div>
+  1274→                                <div class="mini-actions">
+  1275→                                    <form method="POST" style="margin:0; display:inline;">
+  1276→                                        <input type="hidden" name="csrf_token" value="<?= e($_SESSION['csrf_token']) ?>">
+  1277→                                        <input type="hidden" name="action" value="toggle_shortage">
+  1278→                                        <input type="hidden" name="item_id" value="<?= (int)$item['id'] ?>">
+  1279→                                        <button type="submit" class="btn-mini <?= $item['is_shortage'] ? 'shortage-on' : '' ?>" title="Order List">🛒</button>
+  1280→                                    </form>
+  1281→                                    <button type="button" class="btn-mini" onclick='openFormModal(<?= $jsonItem ?>)' title="Edit">✏️</button>
+  1282→                                    <form method="POST" style="margin:0; display:inline;">
+  1283→                                        <input type="hidden" name="csrf_token" value="<?= e($_SESSION['csrf_token']) ?>">
+  1284→                                        <input type="hidden" name="action" value="clone">
+  1285→                                        <input type="hidden" name="item_id" value="<?= (int)$item['id'] ?>">
+  1286→                                        <button type="submit" class="btn-mini" title="Clone">📋</button>
+  1287→                                    </form>
+  1288→                                    <form method="POST" style="margin:0; display:inline;" onsubmit="return confirm('ডিলিট করতে চান?');">
+  1289→                                        <input type="hidden" name="csrf_token" value="<?= e($_SESSION['csrf_token']) ?>">
+  1290→                                        <input type="hidden" name="action" value="delete">
+  1291→                                        <input type="hidden" name="item_id" value="<?= (int)$item['id'] ?>">
+  1292→                                        <button type="submit" class="btn-mini" title="Delete">🗑️</button>
+  1293→                                    </form>
+  1294→                                </div>
+  1295→                            </div>
+  1296→
+  1297→                            <?php if ($catPathBn): ?>
+  1298→                                <div class="cat-breadcrumb">📁 <?= e($catPathBn) ?></div>
+  1299→                            <?php endif; ?>
+  1300→
+  1301→                            <div class="item-meta">
+  1302→                                <?php if ($item['brand']): ?><span>🏷️ <?= e($item['brand']) ?></span><?php endif; ?>
+  1303→                                <?php if ($item['rack_location']): ?><span>📍 <?= e($item['rack_location']) ?></span><?php endif; ?>
+  1304→                                <?php if ($lastDate): ?><span class="date-tag">🕒 <?= e(date('d-m-Y', strtotime($lastDate))) ?></span><?php endif; ?>
+  1305→                                <span class="disc-badge-tag ws-secret">🏷️ পাইকারি ডিসকাউন্ট: <?= $discountPct ?>%</span>
+  1306→                            </div>
+  1307→
+  1308→                            <?php if (!empty($item['notes'])): ?>
+  1309→                                <div class="item-note-inline">📝 <?= e($item['notes']) ?></div>
+  1310→                            <?php endif; ?>
+  1311→                        </div>
+  1312→                    </div>
+  1313→
+  1314→                    <!-- বাম পাশে পাইকারি (আই বাটন চাপলে দেখাবে) এবং ডান পাশে খুচরা -->
+  1315→                    <div class="rates-split-wrapper">
+  1316→                        <?php if ($sys === 'coil'):
+  1317→                            $totalGaj = ($item['capacity_unit'] === 'meter') ? ($cap * 1.09361) : $cap;
+  1318→                            $totalMeter = ($item['capacity_unit'] === 'meter') ? $cap : ($cap * 0.9144);
+  1319→                            $totalFeet = $totalGaj * 3;
+  1320→
+  1321→                            $wsCoil = $ws;
+  1322→                            $wsGaj = $ws / $totalGaj;
+  1323→                            $wsMeter = $ws / $totalMeter;
+  1324→                            $wsFeet = $ws / $totalFeet;
+  1325→
+  1326→                            $retCoil = $ws * $multRet;
+  1327→                            $retGaj = $wsGaj * $multRet;
+  1328→                            $retMeter = $wsMeter * $multRet;
+  1329→                            $retFeet = $wsFeet * $multRet;
+  1330→                        ?>
+  1331→                            <div class="rate-col-box ws-col-box ws-secret">
+  1332→                                <div class="col-header-badge">🏷️ পাইকারি (<?= $discountPct ?>% ছাড়)</div>
+  1333→                                <div class="rate-line"><span class="lbl">পাইকারি কয়েল (<?= $cap ?>):</span><span class="val">৳<?= number_format($wsCoil, 2) ?></span></div>
+  1334→                                <div class="rate-line"><span class="lbl">পাইকারি গজ রেট:</span><span class="val">৳<?= number_format($wsGaj, 2) ?></span></div>
+  1335→                                <div class="rate-line"><span class="lbl">পাইকারি মিটার রেট:</span><span class="val">৳<?= number_format($wsMeter, 2) ?></span></div>
+  1336→                                <div class="rate-line"><span class="lbl">পাইকারি ফিট রেট:</span><span class="val">৳<?= number_format($wsFeet, 2) ?></span></div>
+  1337→                            </div>
+  1338→
+  1339→                            <div class="rate-col-box ret-col-box">
+  1340→                                <div class="col-header-badge">🛒 খুচরা রেট (Retail)</div>
+  1341→                                <div class="rate-line"><span class="lbl">খুচরা কয়েল (<?= $cap ?>):</span><span class="val">৳<?= number_format($retCoil, 2) ?></span></div>
+  1342→                                <div class="rate-line"><span class="lbl">খুচরা গজ রেট:</span><span class="val">৳<?= number_format($retGaj, 2) ?></span></div>
+  1343→                                <div class="rate-line"><span class="lbl">খুচরা মিটার রেট:</span><span class="val">৳<?= number_format($retMeter, 2) ?></span></div>
+  1344→                                <div class="rate-line"><span class="lbl">খুচরা ফিট রেট:</span><span class="val">৳<?= number_format($retFeet, 2) ?></span></div>
+  1345→                            </div>
+  1346→
+  1347→                        <?php elseif ($sys === 'pipe'):
+  1348→                            $wsPipe = $ws;
+  1349→                            $wsFeet = $wsPipe / $cap;
+  1350→                            $wsGaj = $wsFeet * 3;
+  1351→
+  1352→                            $retPipe = $ws * $multRet;
+  1353→                            $retFeet = $retPipe / $cap;
+  1354→                            $retGaj = $retFeet * 3;
+  1355→                        ?>
+  1356→                            <div class="rate-col-box ws-col-box ws-secret">
+  1357→                                <div class="col-header-badge">🏷️ পাইকারি (<?= $discountPct ?>% ছাড়)</div>
+  1358→                                <div class="rate-line"><span class="lbl">পাইকারি পাইপ (<?= $cap ?> ft):</span><span class="val">৳<?= number_format($wsPipe, 2) ?></span></div>
+  1359→                                <div class="rate-line"><span class="lbl">পাইকারি ফিট রেট:</span><span class="val">৳<?= number_format($wsFeet, 2) ?></span></div>
+  1360→                                <div class="rate-line"><span class="lbl">পাইকারি গজ রেট:</span><span class="val">৳<?= number_format($wsGaj, 2) ?></span></div>
+  1361→                            </div>
+  1362→
+  1363→                            <div class="rate-col-box ret-col-box">
+  1364→                                <div class="col-header-badge">🛒 খুচরা রেট (Retail)</div>
+  1365→                                <div class="rate-line"><span class="lbl">খুচরা পাইপ (<?= $cap ?> ft):</span><span class="val">৳<?= number_format($retPipe, 2) ?></span></div>
+  1366→                                <div class="rate-line"><span class="lbl">খুচরা ফিট রেট:</span><span class="val">৳<?= number_format($retFeet, 2) ?></span></div>
+  1367→                                <div class="rate-line"><span class="lbl">খুচরা গজ রেট:</span><span class="val">৳<?= number_format($retGaj, 2) ?></span></div>
+  1368→                            </div>
+  1369→
+  1370→                        <?php elseif ($sys === 'packet'):
+  1371→                            $wsBox = $ws;
+  1372→                            $wsPiece = $ws / $cap;
+  1373→
+  1374→                            $retBox = $ws * $multRet;
+  1375→                            $retPiece = $wsPiece * $multRet;
+  1376→                        ?>
+  1377→                            <div class="rate-col-box ws-col-box ws-secret">
+  1378→                                <div class="col-header-badge">🏷️ পাইকারি (<?= $discountPct ?>% ছাড়)</div>
+  1379→                                <div class="rate-line"><span class="lbl">পাইকারি বক্স (<?= $cap ?>):</span><span class="val">৳<?= number_format($wsBox, 2) ?></span></div>
+  1380→                                <div class="rate-line"><span class="lbl">পাইকারি পিস রেট:</span><span class="val">৳<?= number_format($wsPiece, 2) ?></span></div>
+  1381→                            </div>
+  1382→
+  1383→                            <div class="rate-col-box ret-col-box">
+  1384→                                <div class="col-header-badge">🛒 খুচরা রেট (Retail)</div>
+  1385→                                <div class="rate-line"><span class="lbl">খুচরা বক্স (<?= $cap ?>):</span><span class="val">৳<?= number_format($retBox, 2) ?></span></div>
+  1386→                                <div class="rate-line"><span class="lbl">খুচরা পিস রেট:</span><span class="val">৳<?= number_format($retPiece, 2) ?></span></div>
+  1387→                            </div>
+  1388→
+  1389→                        <?php else:
+  1390→                            $wsPiece = $ws;
+  1391→                            $retPiece = $ws * $multRet;
+  1392→                        ?>
+  1393→                            <div class="rate-col-box ws-col-box ws-secret">
+  1394→                                <div class="col-header-badge">🏷️ পাইকারি (<?= $discountPct ?>% ছাড়)</div>
+  1395→                                <div class="rate-line"><span class="lbl">পাইকারি পিস রেট:</span><span class="val">৳<?= number_format($wsPiece, 2) ?></span></div>
+  1396→                            </div>
+  1397→
+  1398→                            <div class="rate-col-box ret-col-box">
+  1399→                                <div class="col-header-badge">🛒 খুচরা রেট (Retail)</div>
+  1400→                                <div class="rate-line"><span class="lbl">খুচরা পিস রেট:</span><span class="val">৳<?= number_format($retPiece, 2) ?></span></div>
+  1401→                            </div>
+  1402→                        <?php endif; ?>
+  1403→                    </div>
+  1404→
+  1405→                    <!-- ইনলাইন ক্যালকুলেটর -->
+  1406→                    <div class="inline-calc" data-itemname="<?= e($item['name_bn']) ?>">
+  1407→                        <input type="number" step="any" placeholder="পরিমাণ" oninput="calcCardBill(this)">
+  1408→                        <select onchange="calcCardBill(this)">
+  1409→                            <?php if ($sys === 'coil'): ?>
+  1410→                                <option value="<?= round($retGaj, 4) ?>" data-unit="গজ (খুচরা)">গজ (খুচরা)</option>
+  1411→                                <option value="<?= round($retMeter, 4) ?>" data-unit="মিটার (খুচরা)">মিটার (খুচরা)</option>
+  1412→                                <option value="<?= round($retFeet, 4) ?>" data-unit="ফিট (খুচরা)">ফিট (খুচরা)</option>
+  1413→                                <option value="<?= round($retCoil, 4) ?>" data-unit="কয়েল (খুচরা)">কয়েল (খুচরা)</option>
+  1414→                                <option class="ws-secret" value="<?= round($wsCoil, 4) ?>" data-unit="কয়েল (পাইকারি)">কয়েল (পাইকারি)</option>
+  1415→                                <option class="ws-secret" value="<?= round($wsGaj, 4) ?>" data-unit="গজ (পাইকারি)">গজ (পাইকারি)</option>
+  1416→                            <?php elseif ($sys === 'pipe'): ?>
+  1417→                                <option value="<?= round($retPipe, 4) ?>" data-unit="পিস (খুচরা)">পিস (খুচরা)</option>
+  1418→                                <option value="<?= round($retFeet, 4) ?>" data-unit="ফিট (খুচরা)">ফিট (খুচরা)</option>
+  1419→                                <option value="<?= round($retGaj, 4) ?>" data-unit="গজ (খুচরা)">গজ (খুচরা)</option>
+  1420→                                <option class="ws-secret" value="<?= round($wsPipe, 4) ?>" data-unit="পিস (পাইকারি)">পিস (পাইকারি)</option>
+  1421→                                <option class="ws-secret" value="<?= round($wsFeet, 4) ?>" data-unit="ফিট (পাইকারি)">ফিট (পাইকারি)</option>
+  1422→                            <?php elseif ($sys === 'packet'): ?>
+  1423→                                <option value="<?= round($retPiece, 4) ?>" data-unit="পিস (খুচরা)">পিস (খুচরা)</option>
+  1424→                                <option value="<?= round($retBox, 4) ?>" data-unit="বক্স (খুচরা)">বক্স (খুচরা)</option>
+  1425→                                <option class="ws-secret" value="<?= round($wsBox, 4) ?>" data-unit="বক্স (পাইকারি)">বক্স (পাইকারি)</option>
+  1426→                                <option class="ws-secret" value="<?= round($wsPiece, 4) ?>" data-unit="পিস (পাইকারি)">পিস (পাইকারি)</option>
+  1427→                            <?php else: ?>
+  1428→                                <option value="<?= round($retPiece, 4) ?>" data-unit="পিস (খুচরা)">পিস (খুচরা)</option>
+  1429→                                <option class="ws-secret" value="<?= round($wsPiece, 4) ?>" data-unit="পিস (পাইকারি)">পিস (পাইকারি)</option>
+  1430→                            <?php endif; ?>
+  1431→                        </select>
+  1432→                        <div class="inline-calc-res">৳0</div>
+  1433→                        <button type="button" class="btn-add-memo" onclick="addToMemoCart(this)">+মেমো</button>
+  1434→                        <button type="button" class="btn-ret-quick" onclick="quickAddToReturn(this)">🔄ফেরত</button>
+  1435→                        <button type="button" class="btn-pick-exchange" onclick="pickItemForExchange(this)">+বদলে নিন</button>
+  1436→                    </div>
+  1437→
+  1438→                </div>
+  1439→                <?php endforeach; ?>
+  1440→            <?php endif; ?>
+  1441→        </div>
+  1442→    </div>
+  1443→
+  1444→    <!-- ======================================================================
+  1445→         ২. ফুল-পেজ মেমো ও মাল্টি-কাস্টমার ড্রাফট ওয়ার্কস্পেস (Full Page Memo POS)
+  1446→         ====================================================================== -->
+  1447→    <div id="fullPageMemoWorkspace">
+  1448→        <div class="memo-top-bar">
+  1449→            <button type="button" class="btn-back-rate" onclick="closeFullPageMemo()">← রেট খাতা</button>
+  1450→            <div style="font-size:14px; font-weight:800;">🧾 মেমো ও অর্ডার ড্রাফট</div>
+  1451→            <button type="button" class="btn-new-draft" onclick="createNewDraftTab()">+ নতুন ড্রাফট</button>
+  1452→        </div>
+  1453→
+  1454→        <!-- একাধিক কাস্টমারের ড্রাফট ট্যাব বার -->
+  1455→        <div class="draft-tabs-bar" id="draftTabsContainer"></div>
+  1456→
+  1457→        <div class="memo-workspace-body">
+  1458→            <!-- ১. মেমো পেজের ভেতর থেকেই দ্রুত আইটেম খুঁজে যোগ করার বক্স -->
+  1459→            <div class="memo-card-panel" style="background:#f0fdfa; border-color:#99f6e4;">
+  1460→                <div style="font-size:12px; font-weight:800; color:#115e59; margin-bottom:5px;">⚡ দ্রুত আইটেম খুঁজে এই ড্রাফটে যোগ করুন:</div>
+  1461→                <div style="position:relative;">
+  1462→                    <input type="text" id="memoQuickItemSearch" class="form-control" placeholder="আইটেমের নাম বা ব্র্যান্ড লিখুন (যেমন: 1.5 RM, সুইচ)..." onkeyup="searchCatalogInMemo()">
+  1463→                    <div id="memoQuickItemResults" style="margin-top:5px;"></div>
+  1464→                </div>
+  1465→            </div>
+  1466→
+  1467→            <!-- ২. কাস্টমারের বিবরণ ও সার্চ -->
+  1468→            <div class="memo-card-panel">
+  1469→                <div class="form-group" style="margin-bottom:8px;">
+  1470→                    <label>🔍 পুরোনো কাস্টমার খুঁজুন (নাম, মোবাইল বা ID নম্বর)</label>
+  1471→                    <input type="text" id="memoCustSearchInput" class="form-control" placeholder="নাম, ফোন বা ID লিখুন..." onkeyup="searchCustomerInMemo()">
+  1472→                    <div id="memoCustSearchDropdown" style="margin-top:4px;"></div>
+  1473→                </div>
+  1474→
+  1475→                <div class="form-row-2">
+  1476→                    <div class="form-group" style="margin-bottom:8px;">
+  1477→                        <label>কাস্টমারের নাম *</label>
+  1478→                        <input type="text" id="memoCustName" class="form-control" placeholder="নাম লিখুন..." oninput="syncActiveDraftMeta()">
+  1479→                    </div>
+  1480→                    <div class="form-group" style="margin-bottom:8px;">
+  1481→                        <label>মোবাইল নম্বর</label>
+  1482→                        <input type="text" id="memoCustPhone" class="form-control" placeholder="017xxxxxxxx" oninput="syncActiveDraftMeta()">
+  1483→                    </div>
+  1484→                </div>
+  1485→
+  1486→                <div class="form-row-3">
+  1487→                    <div class="form-group" style="margin-bottom:0;">
+  1488→                        <label>তারিখ (Date)</label>
+  1489→                        <input type="date" id="memoDateInput" class="form-control" value="<?= date('Y-m-d') ?>" onchange="syncActiveDraftMeta()">
+  1490→                    </div>
+  1491→                    <div class="form-group" style="margin-bottom:0;">
+  1492→                        <label>ধরন</label>
+  1493→                        <select id="memoCustType" class="form-control" onchange="syncActiveDraftMeta()">
+  1494→                            <option value="Customer">কাস্টমার</option>
+  1495→                            <option value="Electrician">ইলেকট্রিশিয়ান</option>
+  1496→                        </select>
+  1497→                    </div>
+  1498→                    <div class="form-group" style="margin-bottom:0;">
+  1499→                        <label>নগদ জমা (৳)</label>
+  1500→                        <input type="number" step="any" id="memoPaidAmount" class="form-control" placeholder="0.00" oninput="syncActiveDraftMeta()">
+  1501→                    </div>
+  1502→                </div>
+  1503→            </div>
+  1504→
+  1505→            <!-- ৩. বর্তমান ড্রাফটের আইটেম তালিকা ও ক্যালকুলেশন -->
+  1506→            <div class="memo-card-panel">
+  1507→                <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px dashed #cbd5e1; padding-bottom:6px; margin-bottom:8px;">
+  1508→                    <span style="font-weight:800; font-size:14px; color:#0f172a;" id="activeDraftHeading">📋 ড্রাফট #1 তালিকা</span>
+  1509→                    <button type="button" onclick="openFullPageMemoToCatalog()" style="background:#e0f2fe; color:#0369a1; border:1px solid #7dd3fc; border-radius:6px; padding:4px 8px; font-size:11px; font-weight:700; cursor:pointer;">+ রেট খাতা থেকে নিন</button>
+  1510→                </div>
+  1511→
+  1512→                <div style="overflow-x:auto;">
+  1513→                    <table class="memo-table">
+  1514→                        <thead>
+  1515→                            <tr><th>আইটেম</th><th>পরিমাণ (+/-)</th><th>দর</th><th>মোট</th><th></th></tr>
+  1516→                        </thead>
+  1517→                        <tbody id="memoTableBody"></tbody>
+  1518→                    </table>
+  1519→                </div>
+  1520→
+  1521→                <div style="background:#f8fafc; border-radius:8px; padding:10px; margin-top:8px; text-align:right;">
+  1522→                    <div style="font-size:16px; font-weight:800; color:#0f172a;">মোট বিল: ৳ <span id="memoGrandTotal">0.00</span></div>
+  1523→                    <div id="memoDuePreviewLine" style="font-size:13px; font-weight:700; color:#dc2626; margin-top:2px;">বাকি থাকবে: ৳ 0.00</div>
+  1524→                </div>
+  1525→
+  1526→                <!-- অ্যাকশন বাটনসমূহ -->
+  1527→                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:12px;">
+  1528→                    <button type="button" class="btn-submit" style="background:#16a34a; margin:0;" onclick="shareMemoWhatsApp()">📲 WhatsApp শেয়ার</button>
+  1529→                    <button type="button" class="btn-submit" style="background:#0284c7; margin:0;" onclick="printCurrentMemoCart()">🖨️ প্রিন্ট মেমো</button>
+  1530→                </div>
+  1531→                <button type="button" class="btn-submit" style="background:#b45309; margin-top:8px; font-size:15px;" onclick="submitMemoToDueLedger()">💾 মেমো সেভ করুন (Paid / Due)</button>
+  1532→                <button type="button" class="btn-submit" style="background:#dc2626; margin-top:6px;" onclick="clearCurrentDraftCart()">🗑️ বর্তমান ড্রাফট খালি করুন</button>
+  1533→            </div>
+  1534→        </div>
+  1535→
+  1536→        <form method="POST" id="hiddenDueForm" style="display:none;">
+  1537→            <input type="hidden" name="csrf_token" value="<?= e($_SESSION['csrf_token']) ?>">
+  1538→            <input type="hidden" name="action" value="save_due">
+  1539→            <input type="hidden" name="customer_id" id="hDueCustId" value="">
+  1540→            <input type="hidden" name="customer_name" id="hDueName">
+  1541→            <input type="hidden" name="customer_phone" id="hDuePhone">
+  1542→            <input type="hidden" name="customer_type" id="hDueType">
+  1543→            <input type="hidden" name="entry_date" id="hDueDate">
+  1544→            <input type="hidden" name="memo_details" id="hDueDetails">
+  1545→            <input type="hidden" name="memo_json" id="hDueJson">
+  1546→            <input type="hidden" name="total_amount" id="hDueTotal">
+  1547→            <input type="hidden" name="paid_amount" id="hDuePaid">
+  1548→        </form>
+  1549→    </div>
+  1550→
+  1551→    <!-- ৬ বাটনের বটম নেভিগেশন বার -->
+  1552→    <div class="bottom-nav">
+  1553→        <button type="button" class="nav-item" id="navBtnMemo" onclick="openFullPageMemo()">
+  1554→            <span class="ico">🧾</span>
+  1555→            <span>মেমো কার্ট</span>
+  1556→            <span class="nav-badge" id="memoBadge" style="display:none;">0</span>
+  1557→        </button>
+  1558→        <button type="button" class="nav-item" onclick="openCustomerModal()">
+  1559→            <span class="ico">👤</span>
+  1560→            <span>কাস্টমার</span>
+  1561→            <?php if (count($customersList) > 0): ?><span class="nav-badge" style="background:#0284c7;"><?= count($customersList) ?></span><?php endif; ?>
+  1562→        </button>
+  1563→        <button type="button" class="nav-item" onclick="openReturnModal()">
+  1564→            <span class="ico">🔄</span>
+  1565→            <span>ফেরত/বদল</span>
+  1566→            <?php if ($defectiveCount > 0): ?><span class="nav-badge" style="background:#e11d48;"><?= $defectiveCount ?></span><?php endif; ?>
+  1567→        </button>
+  1568→        <button type="button" class="nav-item" onclick="openDueModal()">
+  1569→            <span class="ico">📒</span>
+  1570→            <span>বাকি খাতা</span>
+  1571→            <?php if ($totalDueSum > 0): ?><span class="nav-badge">৳<?= round($totalDueSum) ?></span><?php endif; ?>
+  1572→        </button>
+  1573→        <button type="button" class="nav-item" id="btnShortageFilter" onclick="toggleShortageFilter()">
+  1574→            <span class="ico">🛒</span>
+  1575→            <span>অর্ডার লিস্ট</span>
+  1576→            <?php if ($shortageCount > 0): ?><span class="nav-badge"><?= $shortageCount ?></span><?php endif; ?>
+  1577→        </button>
+  1578→        <button type="button" class="nav-item" onclick="openToolsModal()">
+  1579→            <span class="ico">⚙️</span>
+  1580→            <span>টুলস</span>
+  1581→        </button>
+  1582→    </div>
+  1583→
+  1584→    <!-- কাস্টমার ম্যানেজমেন্ট মডাল -->
+  1585→    <div class="modal-overlay" id="customerModal" onclick="if(event.target===this) closeModal('customerModal')">
+  1586→        <div class="modal-window">
+  1587→            <div class="modal-header">
+  1588→                <h3 class="modal-title" id="custModalTitle">👤 কাস্টমার তালিকা</h3>
+  1589→                <button type="button" class="btn-close" onclick="closeModal('customerModal')">✕</button>
+  1590→            </div>
+  1591→            <div class="modal-content">
+  1592→                <div style="background:#f0f9ff; border:1px solid #bae6fd; padding:10px; border-radius:10px; margin-bottom:12px;">
+  1593→                    <div style="font-size:13px; font-weight:800; color:#0369a1; margin-bottom:6px;" id="custFormHeader">➕ নতুন কাস্টমার যোগ করুন</div>
+  1594→                    <form method="POST">
+  1595→                        <input type="hidden" name="csrf_token" value="<?= e($_SESSION['csrf_token']) ?>">
+  1596→                        <input type="hidden" name="action" value="save_customer">
+  1597→                        <input type="hidden" name="cust_id" id="editCustId" value="">
+  1598→
+  1599→                        <div class="form-row-2">
+  1600→                            <div class="form-group">
+
+[showing lines 1201-1600 of 3528; use offset=1601 with limit to continue reading]

@@ -1,0 +1,112 @@
+// ============================================================
+// ইলেকট্রিক্যাল শপ — Prisma Schema (TiDB Cloud MySQL, SSL)
+// Offline-First Sync আর্কিটেকচার:
+//   ক্লায়েন্ট (IndexedDB/Dexie) → /api/sync → TiDB MySQL
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql" // TiDB Cloud (MySQL-compatible) + SSL
+  url      = env("DATABASE_URL")
+}
+
+// ---------- ক্যাটাগরি (nested) ----------
+model Category {
+  id        String    @id // ক্লায়েন্ট-জেনারেটেড আইডি (offline-first sync-safe)
+  parentId  String?
+  nameBn    String
+  nameEn    String
+  colorCode String    @default("#0f766e")
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime? // soft-delete tombstone (অফলাইন ডিলিট সিঙ্কের জন্য)
+
+  @@index([parentId])
+}
+
+// ---------- আইটেম / মাল ----------
+model Item {
+  id               String    @id
+  categoryId       String?
+  nameBn           String
+  nameEn           String
+  brand            String    @default("")
+  rackLocation     String    @default("")
+  itemSystem       String    @default("piece") // coil | pipe | packet | piece
+  wholesaleRate    Float     @default(0)
+  electricianMargin Float    @default(8)
+  retailMargin     Float     @default(15)
+  unitCapacity     Float     @default(1)
+  capacityUnit     String    @default("gaj") // gaj | meter
+  isShortage       Boolean   @default(false)
+  notes            String    @default("")
+  imagePath        String    @default("") // ImgBB hosted URL / local path
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  deletedAt        DateTime?
+
+  @@index([categoryId])
+  @@index([isShortage])
+}
+
+// ---------- কাস্টমার ----------
+model Customer {
+  id           String    @id
+  name         String
+  phone        String    @default("")
+  address      String    @default("")
+  customerType String    @default("Customer") // Customer | Electrician | Contractor | প্রতিষ্ঠান
+  notes        String    @default("")
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  @@index([phone])
+}
+
+// ---------- বাকি খাতা (Due Ledger / মেমো) ----------
+model DueLedger {
+  id           String    @id
+  customerId   String?
+  customerName String
+  customerPhone String   @default("")
+  customerType String    @default("Customer") // 'Exchange Due' মার্কারও এখানে
+  memoDetails  String // "N. name (qty unit × ৳rate) = ৳total" লাইনসমূহ
+  memoJson     String? // আইটেম লিস্ট JSON
+  totalAmount  Float     @default(0)
+  paidAmount   Float     @default(0)
+  dueAmount    Float     @default(0)
+  entryDate    DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  @@index([customerId])
+  @@index([dueAmount])
+}
+
+// ---------- রিটার্ন / এক্সচেঞ্জ লগ ----------
+model ReturnsLog {
+  id               String    @id
+  customerId       String?
+  customerName     String
+  customerPhone    String    @default("")
+  returnCondition  String    @default("good") // good | defective
+  returnedItems    String
+  returnedTotal    Float     @default(0)
+  exchangedItems   String    @default("")
+  exchangedTotal   Float     @default(0)
+  netBalance       Float     @default(0)
+  settledCash      Float     @default(0)
+  settlementStatus String    @default("Settled")
+  notes            String    @default("")
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  deletedAt        DateTime?
+
+  @@index([customerId])
+  @@index([returnCondition])
+}

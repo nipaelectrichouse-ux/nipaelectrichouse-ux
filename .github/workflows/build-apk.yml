@@ -1,0 +1,73 @@
+# ============================================================
+# 📦 Build Android APK (Capacitor + Next.js Static Export)
+# ------------------------------------------------------------
+# কোড push করলেই অটো বিল্ড:
+#   Node 20 + JDK 17 + Android SDK সেটআপ হয়
+#   → next build (static export) → cap sync → ./gradlew assembleDebug
+#   → app-debug.apk → Actions Artifacts থেকে ডাউনলোড
+#
+# 🔑 প্রয়োজনীয় Repository Secrets/Variables (Settings → Secrets and variables → Actions):
+#   NEXT_PUBLIC_API_URL  → লাইভ ব্যাকএন্ডের ঠিকানা (যেমন: https://your-app.vercel.app)
+#                          (না দিলে APK শুধু-অফলাইন চলবে, Tools → সার্ভার URL দিয়ে পরে যোগ করা যায়)
+# ============================================================
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Assemble Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 📥 Checkout
+        uses: actions/checkout@v4
+
+      - name: 🟢 Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: ☕ Setup Java (JDK 17)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: 🤖 Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: 📦 Install dependencies
+        run: npm install
+
+      - name: 🏗️ Build static frontend (offline-first shell)
+        env:
+          # APK যে লাইভ ব্যাকএন্ডে sync করবে সেই ঠিকানা (optional)
+          NEXT_PUBLIC_API_BASE_URL: ${{ vars.NEXT_PUBLIC_API_URL || secrets.NEXT_PUBLIC_API_URL }}
+        run: |
+          # API রুট স্ট্যাটিক এক্সপোর্টে দরকার নেই — ব্যাকএন্ড আলাদাভাবে Vercel-এ থাকে
+          rm -rf src/app/api
+          NEXT_EXPORT=1 npx next build
+          # লোকাল ছবিগুলো APK-তে বান্ডেল হয়ে যায় (offline-first)
+          ls out/ | head -5
+
+      - name: 🧩 Add Capacitor Android platform
+        run: |
+          if [ ! -d android ]; then npx cap add android; fi
+          npx cap sync android
+
+      - name: 🔨 Build APK (assembleDebug)
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: 📤 Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: electric-shop-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30

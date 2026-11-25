@@ -1,0 +1,250 @@
+// ============================================================
+// 🔄 অটোমেটিক ব্যাকগ্রাউন্ড সিঙ্ক ইঞ্জিন (Auto-Sync Manager)
+// ============================================================
+// ট্রিগার: window 'online' ইভেন্ট + প্রতি ৩০ সেকেন্ড পোলিং + ম্যানুয়াল
+// ফ্লো (অনলাইন হলে):
+//   ১. pendingImages (ছবি Blob) → /api/upload → ImgBB URL
+//   ২. synced:false রেকর্ড → POST /api/sync → TiDB MySQL আপডেট
+//   ৩. সার্ভারের নতুন ডাটা পুল করে IndexedDB-তে মার্জ (LWW)
+// স্ট্যাটাস: offline | syncing | synced | error  (+ pendingCount)
+// ============================================================
+import { create } from 'zustand';
+import { db } from './db';
+import { getDeviceId } from './bootstrap';
+import { apiUrl } from '@/lib/api';
+import type { CategoryRec, ItemRec, CustomerRec, DueRec, ReturnRec } from '@/lib/types';
+
+export type SyncState = 'offline' | 'idle' | 'syncing' | 'synced' | 'error';
+
+interface SyncStore {
+  state: SyncState;
+  online: boolean;
+  pendingCount: number;
+  lastSyncAt: number | null;
+  lastError: string | null;
+  set: (partial: Partial<Omit<SyncStore, 'set' | 'refreshPending'>>) => void;
+  refreshPending: () => Promise<void>;
+}
+
+export const useSyncStore = create<SyncStore>((set) => ({
+  state: 'idle',
+  online: true,
+  pendingCount: 0,
+  lastSyncAt: null,
+  lastError: null,
+  set: (partial) => set(partial),
+  refreshPending: async () => {
+    try {
+      const [c1, c2, c3, c4, c5, img] = await Promise.all([
+        db.categories.filter(r => !r.synced).count(),
+        db.items.filter(r => !r.synced).count(),
+        db.customers.filter(r => !r.synced).count(),
+        db.dues.filter(r => !r.synced).count(),
+        db.returns.filter(r => !r.synced).count(),
+        db.pendingImages.filter(r => !r.imageSynced).count(),
+      ]);
+      set({ pendingCount: c1 + c2 + c3 + c4 + c5 + img });
+    } catch { /* ignore */ }
+  },
+}));
+
+let started = false;
+let busy = false;
+
+function isOnline(): boolean {
+  return typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
+}
+
+export function startSyncEngine(): () => void {
+  if (started || typeof window === 'undefined') return () => {};
+  started = true;
+
+  const onOnline = () => { useSyncStore.getState().set({ online: true }); syncNow('online'); };
+  const onOffline = () => { useSyncStore.getState().set({ online: false, state: 'offline' }); };
+
+  window.addEventListener('online', onOnline);
+  window.addEventListener('offline', onOffline);
+
+  const interval = window.setInterval(() => { if (isOnline()) syncNow('interval'); }, 30_000);
+  const onVisible = () => { if (document.visibilityState === 'visible' && isOnline()) syncNow('visible'); };
+  document.addEventListener('visibilitychange', onVisible);
+
+  // Capacitor Network plugin (Android APK-তে নেটিভ নেটওয়ার্ক স্ট্যাটাস)
+  let capCleanup: (() => void) | undefined;
+  (async () => {
+    try {
+      const Capacitor = (await import('@capacitor/core' as string)).Capacitor as { isNativePlatform?: () => boolean };
+      if (Capacitor?.isNativePlatform?.()) {
+        const { Network } = await import('@capacitor/network' as string) as unknown as {
+          Network: {
+            addListener: (ev: string, cb: (s: { connected: boolean }) => void) => Promise<{ remove: () => void }>;
+            getStatus: () => Promise<{ connected: boolean }>;
+          };
+        };
+        const st = await Network.getStatus();
+        useSyncStore.getState().set({ online: st.connected });
+        const sub = await Network.addListener('networkStatusChange', (s) => {
+          useSyncStore.getState().set({ online: s.connected });
+          if (s.connected) syncNow('capacitor-network');
+        });
+        capCleanup = () => { sub.remove(); };
+      }
+    } catch { /* ওয়েব ব্রাউজার — কিছু করার নেই */ }
+  })();
+
+  // শুরুতেই একবার সিঙ্ক + pending গণনা
+  useSyncStore.getState().set({ online: isOnline(), state: isOnline() ? 'idle' : 'offline' });
+  useSyncStore.getState().refreshPending();
+  if (isOnline()) syncNow('startup');
+
+  return () => {
+    started = false;
+    window.removeEventListener('online', onOnline);
+    window.removeEventListener('offline', onOffline);
+    document.removeEventListener('visibilitychange', onVisible);
+    window.clearInterval(interval);
+    capCleanup?.();
+  };
+}
+
+// ---------- মূল সিঙ্ক ফাংশন ----------
+export async function syncNow(reason: string = 'manual'): Promise<void> {
+  if (busy) return;
+  if (!isOnline()) {
+    useSyncStore.getState().set({ state: 'offline' });
+    return;
+  }
+  busy = true;
+  const store = useSyncStore.getState();
+  store.set({ state: 'syncing', lastError: null });
+  try {
+    // ১) অফলাইনে জমা থাকা ছবিগুলো আগে ImgBB-তে আপলোড
+    await pushPendingImages();
+
+    // ২) synced:false রেকর্ড TiDB-তে push + সার্ভার স্টেট pull
+    const ok = await pushAndPull();
+
+    if (ok) {
+      useSyncStore.getState().set({ state: 'synced', lastSyncAt: Date.now() });
+    } else {
+      useSyncStore.getState().set({ state: 'error' });
+    }
+  } catch (e) {
+    useSyncStore.getState().set({ state: 'error', lastError: e instanceof Error ? e.message : String(e) });
+  } finally {
+    busy = false;
+    void useSyncStore.getState().refreshPending();
+    void reason;
+  }
+}
+
+// ---------- ছবি আপলোড (ImgBB) ----------
+async function pushPendingImages(): Promise<void> {
+  const pendings = await db.pendingImages.filter(p => !p.imageSynced).toArray();
+  for (const p of pendings) {
+    try {
+      const fd = new FormData();
+      fd.append('image', p.blob, `item_${p.id}.jpg`);
+      fd.append('itemId', p.itemId);
+      const res = await fetch(apiUrl('/api/upload'), { method: 'POST', body: fd });
+      if (!res.ok) continue; // পরের সাইকেলে আবার চেষ্টা হবে
+      const json = (await res.json()) as { ok?: boolean; url?: string };
+      if (!json.ok || !json.url) continue;
+
+      // আইটেমে হোস্টেড URL বসাও + ডার্টি মার্ক
+      await db.transaction('rw', db.items, db.pendingImages, async () => {
+        const item = await db.items.get(p.itemId);
+        if (item && item.imagePath === `pending-img:${p.id}`) {
+          item.imagePath = json.url as string;
+          item.synced = 0;
+          item.updatedAt = Date.now();
+          await db.items.put(item);
+        }
+        await db.pendingImages.delete(p.id); // লোকাল Blob মুছে ফেলা হলো
+      });
+    } catch { /* অফলাইন থাকলে পরে আবার */ }
+  }
+}
+
+// ---------- Push + Pull ----------
+async function pushAndPull(): Promise<boolean> {
+  const deviceId = await getDeviceId();
+  const [categories, items, customers, dues, returns] = await Promise.all([
+    db.categories.filter(r => !r.synced).toArray(),
+    db.items.filter(r => !r.synced).toArray(),
+    db.customers.filter(r => !r.synced).toArray(),
+    db.dues.filter(r => !r.synced).toArray(),
+    db.returns.filter(r => !r.synced).toArray(),
+  ]);
+
+  const res = await fetch(apiUrl('/api/sync'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      deviceId,
+      changes: { categories, items, customers, dues, returns },
+    }),
+  });
+  if (!res.ok) return false;
+  const json = await res.json() as {
+    ok: boolean;
+    data: {
+      categories: ServerRec[]; items: ServerRec[]; customers: ServerRec[];
+      dues: ServerRec[]; returns: ServerRec[];
+    };
+  };
+  if (!json.ok) return false;
+
+  // পুশ সফল → লোকাল রেকর্ড synced:true
+  await Promise.all([
+    markSynced(db.categories, categories),
+    markSynced(db.items, items),
+    markSynced(db.customers, customers),
+    markSynced(db.dues, dues),
+    markSynced(db.returns, returns),
+  ]);
+
+  // পুল মার্জ — সার্ভারের নতুন আপডেট ফোনে আনা
+  await mergeServer('categories', json.data.categories);
+  await mergeServer('items', json.data.items);
+  await mergeServer('customers', json.data.customers);
+  await mergeServer('dues', json.data.dues);
+  await mergeServer('returns', json.data.returns);
+
+  return true;
+}
+
+type ServerRec = { id: string; updatedAt: number; deleted: boolean } & Record<string, unknown>;
+
+async function markSynced<T extends { id: string; synced: 0 | 1; deleted: 0 | 1; updatedAt: number }>(
+  table: { get: (id: string) => Promise<T | undefined>; put: (rec: T) => Promise<unknown>; delete: (id: string) => Promise<unknown> },
+  pushed: T[]
+): Promise<void> {
+  for (const rec of pushed) {
+    const cur = await table.get(rec.id);
+    if (!cur) continue;
+    if (cur.deleted) { await table.delete(rec.id); continue; } // tombstone → হার্ড ডিলিট
+    if (!cur.synced) { cur.synced = 1; await table.put(cur); }
+  }
+}
+
+/** সার্ভার স্টেট মার্জ: LWW — লোকাল ডার্টি না হলে সার্ভারের নতুন ভার্সন নেওয়া হয় */
+async function mergeServer(tableKey: 'categories' | 'items' | 'customers' | 'dues' | 'returns', serverRecs: ServerRec[]): Promise<void> {
+  const table = db[tableKey] as unknown as {
+    get: (id: string) => Promise<(Record<string, unknown> & { synced?: number; updatedAt?: number; deleted?: number }) | undefined>;
+    put: (rec: unknown) => Promise<unknown>;
+    delete: (id: string) => Promise<unknown>;
+  };
+  for (const sr of serverRecs) {
+    const local = await table.get(sr.id);
+    if (!local) {
+      if (!sr.deleted) await table.put({ ...sr, synced: 1, deleted: 0, updatedAt: sr.updatedAt });
+      continue;
+    }
+    if (sr.deleted) { await table.delete(sr.id); continue; }
+    if ((local.synced ?? 1) === 0) continue; // লোকাল পরিবর্তন এখনো push হয়নি — রেখে দাও
+    if ((local.updatedAt ?? 0) < sr.updatedAt) {
+      await table.put({ ...sr, synced: 1, deleted: 0, updatedAt: sr.updatedAt });
+    }
+  }
+}

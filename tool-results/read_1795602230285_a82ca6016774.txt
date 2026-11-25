@@ -1,0 +1,802 @@
+     1→<?php
+     2→session_start();
+     3→date_default_timezone_set('Asia/Dhaka');
+     4→
+     5→header("X-Frame-Options: DENY");
+     6→header("X-XSS-Protection: 1; mode=block");
+     7→header("X-Content-Type-Options: nosniff");
+     8→
+     9→// ==========================================
+    10→// ১. কনফিগারেশন
+    11→// ==========================================
+    12→define('APP_PIN', '1234'); // ডিফল্ট পিন: 1234
+    13→define('SHOP_NAME_BN', 'ইলেকট্রিক্যাল শপ');
+    14→define('SHOP_NAME_EN', 'Electrical Shop');
+    15→define('DB_HOST', '127.0.0.1');
+    16→define('DB_NAME', 'electric_shop_auto_db');
+    17→define('DB_USER', 'root');
+    18→define('DB_PASS', '');
+    19→
+    20→$DEFAULT_COLORS = ['#0f766e', '#0284c7', '#7c3aed', '#db2777', '#ea580c', '#16a34a', '#4f46e5', '#b45309', '#0d9488', '#dc2626'];
+    21→
+    22→function fmtDate($dt) {
+    23→    if (empty($dt)) return '';
+    24→    $ts = strtotime($dt);
+    25→    return $ts ? date('d M Y, h:i A', $ts) : $dt;
+    26→}
+    27→
+    28→function e($str) {
+    29→    return htmlspecialchars((string)$str, ENT_QUOTES, 'UTF-8');
+    30→}
+    31→
+    32→// ==========================================
+    33→// ২. অটো-সেটআপ ও অটো-মাইগ্রেশন (Zero Data Loss)
+    34→// ==========================================
+    35→try {
+    36→    $pdo_init = new PDO("mysql:host=" . DB_HOST . ";charset=utf8mb4", DB_USER, DB_PASS, [
+    37→        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION
+    38→    ]);
+    39→    $pdo_init->exec("CREATE DATABASE IF NOT EXISTS `" . DB_NAME . "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+    40→
+    41→    $pdo = new PDO("mysql:host=" . DB_HOST . ";dbname=" . DB_NAME . ";charset=utf8mb4", DB_USER, DB_PASS, [
+    42→        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+    43→        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+    44→        PDO::ATTR_EMULATE_PREPARES => false,
+    45→    ]);
+    46→    $pdo->exec("SET time_zone = '+06:00'");
+    47→
+    48→    $pdo->exec("CREATE TABLE IF NOT EXISTS `customers` (
+    49→        `id` INT AUTO_INCREMENT PRIMARY KEY,
+    50→        `name` VARCHAR(150) NOT NULL,
+    51→        `phone` VARCHAR(50) DEFAULT '',
+    52→        `address` VARCHAR(255) DEFAULT '',
+    53→        `customer_type` VARCHAR(50) DEFAULT 'Customer',
+    54→        `notes` TEXT DEFAULT NULL,
+    55→        `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    56→    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE utf8mb4_unicode_ci");
+    57→
+    58→    $pdo->exec("CREATE TABLE IF NOT EXISTS `categories` (
+    59→        `id` INT AUTO_INCREMENT PRIMARY KEY,
+    60→        `parent_id` INT DEFAULT NULL,
+    61→        `name_bn` VARCHAR(150) NOT NULL,
+    62→        `name_en` VARCHAR(150) NOT NULL,
+    63→        `color_code` VARCHAR(20) DEFAULT '#0f766e',
+    64→        `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    65→    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE utf8mb4_unicode_ci");
+    66→
+    67→    $pdo->exec("CREATE TABLE IF NOT EXISTS `items` (
+    68→        `id` INT AUTO_INCREMENT PRIMARY KEY,
+    69→        `category_id` INT DEFAULT NULL,
+    70→        `name_bn` VARCHAR(255) NOT NULL,
+    71→        `name_en` VARCHAR(255) NOT NULL,
+    72→        `brand` VARCHAR(100) DEFAULT '',
+    73→        `rack_location` VARCHAR(100) DEFAULT '',
+    74→        `item_system` ENUM('coil', 'pipe', 'packet', 'piece') NOT NULL DEFAULT 'piece',
+    75→        `wholesale_rate` DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+    76→        `retail_margin` DECIMAL(8, 3) NOT NULL DEFAULT 15.000,
+    77→        `unit_capacity` DECIMAL(10, 2) NOT NULL DEFAULT 1.00,
+    78→        `capacity_unit` VARCHAR(20) DEFAULT 'gaj',
+    79→        `is_shortage` TINYINT(1) NOT NULL DEFAULT 0,
+    80→        `notes` TEXT DEFAULT NULL,
+    81→        `image_path` VARCHAR(255) DEFAULT '',
+    82→        `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    83→        `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    84→    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE utf8mb4_unicode_ci");
+    85→
+    86→    $pdo->exec("CREATE TABLE IF NOT EXISTS `due_ledger` (
+    87→        `id` INT AUTO_INCREMENT PRIMARY KEY,
+    88→        `customer_id` INT DEFAULT NULL,
+    89→        `customer_name` VARCHAR(150) NOT NULL,
+    90→        `customer_phone` VARCHAR(50) DEFAULT '',
+    91→        `customer_type` VARCHAR(50) DEFAULT 'Customer',
+    92→        `memo_details` TEXT NOT NULL,
+    93→        `memo_json` LONGTEXT DEFAULT NULL,
+    94→        `total_amount` DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+    95→        `paid_amount` DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+    96→        `due_amount` DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+    97→        `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    98→        `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    99→    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE utf8mb4_unicode_ci");
+   100→
+   101→    $pdo->exec("CREATE TABLE IF NOT EXISTS `returns_log` (
+   102→        `id` INT AUTO_INCREMENT PRIMARY KEY,
+   103→        `customer_id` INT DEFAULT NULL,
+   104→        `customer_name` VARCHAR(150) NOT NULL,
+   105→        `customer_phone` VARCHAR(50) DEFAULT '',
+   106→        `return_condition` ENUM('good', 'defective') NOT NULL DEFAULT 'good',
+   107→        `returned_items` TEXT NOT NULL,
+   108→        `returned_total` DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+   109→        `exchanged_items` TEXT DEFAULT NULL,
+   110→        `exchanged_total` DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+   111→        `net_balance` DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+   112→        `settled_cash` DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+   113→        `settlement_status` VARCHAR(100) DEFAULT 'Settled',
+   114→        `notes` TEXT DEFAULT NULL,
+   115→        `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+   116→    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE utf8mb4_unicode_ci");
+   117→
+   118→    $catCols = $pdo->query("SHOW COLUMNS FROM `categories`")->fetchAll(PDO::FETCH_COLUMN);
+   119→    if (!in_array('color_code', $catCols)) $pdo->exec("ALTER TABLE `categories` ADD COLUMN `color_code` VARCHAR(20) DEFAULT '#0f766e' AFTER `name_en`");
+   120→
+   121→    $itemCols = $pdo->query("SHOW COLUMNS FROM `items`")->fetchAll(PDO::FETCH_COLUMN);
+   122→    if (!in_array('category_id', $itemCols)) $pdo->exec("ALTER TABLE `items` ADD COLUMN `category_id` INT DEFAULT NULL AFTER `id`");
+   123→    if (!in_array('is_shortage', $itemCols)) $pdo->exec("ALTER TABLE `items` ADD COLUMN `is_shortage` TINYINT(1) NOT NULL DEFAULT 0 AFTER `capacity_unit`");
+   124→    if (!in_array('notes', $itemCols)) $pdo->exec("ALTER TABLE `items` ADD COLUMN `notes` TEXT DEFAULT NULL AFTER `is_shortage`");
+   125→    if (!in_array('updated_at', $itemCols)) $pdo->exec("ALTER TABLE `items` ADD COLUMN `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+   126→    $pdo->exec("ALTER TABLE `items` MODIFY COLUMN `retail_margin` DECIMAL(8, 3) NOT NULL DEFAULT 15.000");
+   127→
+   128→    $dueCols = $pdo->query("SHOW COLUMNS FROM `due_ledger`")->fetchAll(PDO::FETCH_COLUMN);
+   129→    if (!in_array('customer_id', $dueCols)) $pdo->exec("ALTER TABLE `due_ledger` ADD COLUMN `customer_id` INT DEFAULT NULL AFTER `id`");
+   130→    if (!in_array('memo_json', $dueCols)) $pdo->exec("ALTER TABLE `due_ledger` ADD COLUMN `memo_json` LONGTEXT DEFAULT NULL AFTER `memo_details`");
+   131→    if (!in_array('updated_at', $dueCols)) $pdo->exec("ALTER TABLE `due_ledger` ADD COLUMN `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+   132→
+   133→    $retCols = $pdo->query("SHOW COLUMNS FROM `returns_log`")->fetchAll(PDO::FETCH_COLUMN);
+   134→    if (!in_array('customer_id', $retCols)) $pdo->exec("ALTER TABLE `returns_log` ADD COLUMN `customer_id` INT DEFAULT NULL AFTER `id`");
+   135→    if (!in_array('settled_cash', $retCols)) $pdo->exec("ALTER TABLE `returns_log` ADD COLUMN `settled_cash` DECIMAL(10, 2) NOT NULL DEFAULT 0.00 AFTER `net_balance`");
+   136→
+   137→    if (!is_dir(__DIR__ . '/shop_uploads')) {
+   138→        @mkdir(__DIR__ . '/shop_uploads', 0755, true);
+   139→    }
+   140→
+   141→} catch (PDOException $e) {
+   142→    die("<div style='font-family:sans-serif; padding:20px; background:#fee2e2; color:#991b1b; border-radius:10px; margin:20px;'>
+   143→            <h3>⚠️ KSWEB MySQL চালু নেই!</h3>
+   144→            <p>ফোনের <b>KSWEB</b> অ্যাপটি ওপেন করে <b>MySQL</b> অন করুন এবং পেজ রিফ্রেশ দিন।</p>
+   145→         </div>");
+   146→}
+   147→
+   148→if (empty($_SESSION['csrf_token'])) {
+   149→    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+   150→}
+   151→
+   152→if (isset($_POST['login_pin'])) {
+   153→    if (hash_equals(APP_PIN, trim($_POST['login_pin']))) {
+   154→        $_SESSION['authenticated'] = true;
+   155→        header("Location: " . $_SERVER['PHP_SELF']);
+   156→        exit;
+   157→    } else {
+   158→        $_SESSION['flash_login_err'] = "ভুল পিন কোড! / Invalid PIN!";
+   159→        header("Location: " . $_SERVER['PHP_SELF']);
+   160→        exit;
+   161→    }
+   162→}
+   163→
+   164→if (isset($_GET['logout'])) {
+   165→    session_destroy();
+   166→    header("Location: " . $_SERVER['PHP_SELF']);
+   167→    exit;
+   168→}
+   169→
+   170→if (empty($_SESSION['authenticated'])):
+   171→    $login_error = $_SESSION['flash_login_err'] ?? '';
+   172→    unset($_SESSION['flash_login_err']);
+   173→?>
+   174→<!DOCTYPE html>
+   175→<html lang="bn">
+   176→<head>
+   177→    <meta charset="UTF-8">
+   178→    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+   179→    <title>Shop Login | দোকান লগইন</title>
+   180→    <style>
+   181→        body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
+   182→        .login-box { background: #1e293b; padding: 30px; border-radius: 16px; width: 90%; max-width: 340px; text-align: center; box-shadow: 0 10px 25px rgba(0,0,0,0.5); }
+   183→        input[type="password"] { width: 100%; padding: 14px; font-size: 22px; text-align: center; letter-spacing: 8px; border-radius: 10px; border: 1px solid #334155; background: #0f172a; color: #fff; margin: 15px 0; box-sizing: border-box; }
+   184→        button { width: 100%; padding: 14px; font-size: 16px; font-weight: bold; background: #10b981; color: #fff; border: none; border-radius: 10px; cursor: pointer; }
+   185→        .err { color: #f87171; font-size: 14px; margin-bottom: 10px; }
+   186→    </style>
+   187→</head>
+   188→<body>
+   189→    <div class="login-box">
+   190→        <h2 style="margin-top:0;">🔒 <?= SHOP_NAME_BN ?></h2>
+   191→        <p style="color:#94a3b8; font-size:14px;">সিকিউরিটি পিন দিন (Default: 1234)</p>
+   192→        <?php if ($login_error) echo "<div class='err'>$login_error</div>"; ?>
+   193→        <form method="POST">
+   194→            <input type="password" name="login_pin" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="••••" required autofocus>
+   195→            <button type="submit">প্রবেশ করুন / Unlock</button>
+   196→        </form>
+   197→    </div>
+   198→</body>
+   199→</html>
+   200→<?php
+   201→exit;
+   202→endif;
+   203→
+   204→// ==========================================
+   205→// ৩. ব্যাকআপ এক্সপোর্ট (GET Download)
+   206→// ==========================================
+   207→if (isset($_GET['export_backup'])) {
+   208→    $backupData = [
+   209→        'exported_at' => date('Y-m-d H:i:s'),
+   210→        'customers' => $pdo->query("SELECT * FROM customers")->fetchAll(),
+   211→        'categories' => $pdo->query("SELECT * FROM categories")->fetchAll(),
+   212→        'items' => $pdo->query("SELECT * FROM items")->fetchAll(),
+   213→        'due_ledger' => $pdo->query("SELECT * FROM due_ledger")->fetchAll(),
+   214→        'returns_log' => $pdo->query("SELECT * FROM returns_log")->fetchAll()
+   215→    ];
+   216→    header('Content-Type: application/json; charset=utf-8');
+   217→    header('Content-Disposition: attachment; filename="electric_shop_backup_' . date('Y-m-d_His') . '.json"');
+   218→    echo json_encode($backupData, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
+   219→    exit;
+   220→}
+   221→
+   222→// ==========================================
+   223→// ৪. সব POST অ্যাকশন (PRG প্যাটার্ন)
+   224→// ==========================================
+   225→if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+   226→    if (!isset($_POST['csrf_token']) || !hash_equals($_SESSION['csrf_token'], $_POST['csrf_token'])) {
+   227→        die("Security Error: Invalid Token.");
+   228→    }
+   229→
+   230→    $action = $_POST['action'] ?? '';
+   231→    $now = date('Y-m-d H:i:s');
+   232→
+   233→    if ($action === 'save_customer') {
+   234→        $cid = !empty($_POST['cust_id']) ? (int)$_POST['cust_id'] : 0;
+   235→        $cname = trim($_POST['cust_name'] ?? '');
+   236→        $cphone = trim($_POST['cust_phone'] ?? '');
+   237→        $caddr = trim($_POST['cust_address'] ?? '');
+   238→        $ctype = trim($_POST['cust_type'] ?? 'Customer');
+   239→        $cnotes = trim($_POST['cust_notes'] ?? '');
+   240→
+   241→        if (empty($cname)) {
+   242→            $_SESSION['flash_msg'] = ["কাস্টমারের নাম লিখুন! / Please enter customer name.", "error"];
+   243→        } else {
+   244→            if ($cid > 0) {
+   245→                $pdo->prepare("UPDATE customers SET name=?, phone=?, address=?, customer_type=?, notes=? WHERE id=?")
+   246→                    ->execute([$cname, $cphone, $caddr, $ctype, $cnotes, $cid]);
+   247→                $pdo->prepare("UPDATE due_ledger SET customer_name=?, customer_phone=?, customer_type=? WHERE customer_id=?")
+   248→                    ->execute([$cname, $cphone, $ctype, $cid]);
+   249→                $_SESSION['flash_msg'] = ["কাস্টমারের তথ্য আপডেট হয়েছে! (ID #$cid)", "success"];
+   250→            } else {
+   251→                $pdo->prepare("INSERT INTO customers (name, phone, address, customer_type, notes, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+   252→                    ->execute([$cname, $cphone, $caddr, $ctype, $cnotes, $now]);
+   253→                $newCid = $pdo->lastInsertId();
+   254→                $_SESSION['flash_msg'] = ["নতুন কাস্টমার যুক্ত হয়েছে! (ID #$newCid)", "success"];
+   255→            }
+   256→        }
+   257→    }
+   258→
+   259→    elseif ($action === 'delete_customer' && !empty($_POST['cust_id'])) {
+   260→        $cid = (int)$_POST['cust_id'];
+   261→        $pdo->prepare("DELETE FROM customers WHERE id = ?")->execute([$cid]);
+   262→        $_SESSION['flash_msg'] = ["কাস্টমার ডিলিট করা হয়েছে / Customer deleted.", "success"];
+   263→    }
+   264→
+   265→    elseif ($action === 'save_category') {
+   266→        $cat_id = !empty($_POST['cat_id']) ? (int)$_POST['cat_id'] : 0;
+   267→        $cat_bn = trim($_POST['cat_name_bn'] ?? '');
+   268→        $cat_en = trim($_POST['cat_name_en'] ?? '');
+   269→        $parent_id = !empty($_POST['parent_id']) ? (int)$_POST['parent_id'] : null;
+   270→        $color = preg_match('/^#[a-f0-9]{6}$/i', $_POST['color_code'] ?? '') ? $_POST['color_code'] : $DEFAULT_COLORS[array_rand($DEFAULT_COLORS)];
+   271→
+   272→        if ($cat_id > 0 && $parent_id === $cat_id) $parent_id = null;
+   273→
+   274→        if (empty($cat_bn) && empty($cat_en)) {
+   275→            $_SESSION['flash_msg'] = ["ক্যাটাগরির নাম লিখুন / Enter category name.", "error"];
+   276→        } else {
+   277→            if (empty($cat_bn)) $cat_bn = $cat_en;
+   278→            if (empty($cat_en)) $cat_en = $cat_bn;
+   279→
+   280→            if ($cat_id > 0) {
+   281→                $pdo->prepare("UPDATE categories SET parent_id = ?, name_bn = ?, name_en = ?, color_code = ? WHERE id = ?")
+   282→                    ->execute([$parent_id, $cat_bn, $cat_en, $color, $cat_id]);
+   283→                $_SESSION['flash_msg'] = ["ক্যাটাগরি আপডেট হয়েছে / Category updated!", "success"];
+   284→            } else {
+   285→                $pdo->prepare("INSERT INTO categories (parent_id, name_bn, name_en, color_code, created_at) VALUES (?, ?, ?, ?, ?)")
+   286→                    ->execute([$parent_id, $cat_bn, $cat_en, $color, $now]);
+   287→                $_SESSION['flash_msg'] = ["নতুন ক্যাটাগরি তৈরি হয়েছে / Category created!", "success"];
+   288→            }
+   289→        }
+   290→    }
+   291→
+   292→    elseif ($action === 'delete_category' && !empty($_POST['cat_id'])) {
+   293→        $cid = (int)$_POST['cat_id'];
+   294→        $stmt = $pdo->prepare("SELECT parent_id FROM categories WHERE id = ?");
+   295→        $stmt->execute([$cid]);
+   296→        $curr = $stmt->fetch();
+   297→        $new_parent = $curr ? $curr['parent_id'] : null;
+   298→
+   299→        $pdo->prepare("UPDATE categories SET parent_id = ? WHERE parent_id = ?")->execute([$new_parent, $cid]);
+   300→        $pdo->prepare("UPDATE items SET category_id = NULL WHERE category_id = ?")->execute([$cid]);
+   301→        $pdo->prepare("DELETE FROM categories WHERE id = ?")->execute([$cid]);
+   302→        $_SESSION['flash_msg'] = ["ক্যাটাগরি মুছে ফেলা হয়েছে / Category deleted.", "success"];
+   303→    }
+   304→
+   305→    elseif ($action === 'toggle_shortage' && !empty($_POST['item_id'])) {
+   306→        $id = (int)$_POST['item_id'];
+   307→        $pdo->prepare("UPDATE items SET is_shortage = IF(is_shortage=1, 0, 1), updated_at = ? WHERE id = ?")->execute([$now, $id]);
+   308→        $_SESSION['flash_msg'] = ["অর্ডার লিস্ট আপডেট হয়েছে / Order list updated!", "success"];
+   309→    }
+   310→
+   311→    elseif ($action === 'delete' && !empty($_POST['item_id'])) {
+   312→        $id = (int)$_POST['item_id'];
+   313→        $stmt = $pdo->prepare("SELECT image_path FROM items WHERE id = ?");
+   314→        $stmt->execute([$id]);
+   315→        $row = $stmt->fetch();
+   316→        if ($row && !empty($row['image_path']) && file_exists(__DIR__ . '/' . $row['image_path'])) {
+   317→            @unlink(__DIR__ . '/' . $row['image_path']);
+   318→        }
+   319→        $pdo->prepare("DELETE FROM items WHERE id = ?")->execute([$id]);
+   320→        $_SESSION['flash_msg'] = ["আইটেম মুছে ফেলা হয়েছে / Item deleted.", "success"];
+   321→    }
+   322→
+   323→    elseif ($action === 'clone' && !empty($_POST['item_id'])) {
+   324→        $id = (int)$_POST['item_id'];
+   325→        $stmt = $pdo->prepare("SELECT * FROM items WHERE id = ?");
+   326→        $stmt->execute([$id]);
+   327→        $orig = $stmt->fetch();
+   328→        if ($orig) {
+   329→            $new_img = '';
+   330→            if (!empty($orig['image_path']) && file_exists(__DIR__ . '/' . $orig['image_path'])) {
+   331→                $ext = pathinfo($orig['image_path'], PATHINFO_EXTENSION);
+   332→                $new_img = 'shop_uploads/item_' . uniqid() . '.' . $ext;
+   333→                @copy(__DIR__ . '/' . $orig['image_path'], __DIR__ . '/' . $new_img);
+   334→            }
+   335→            $sql = "INSERT INTO items (category_id, name_bn, name_en, brand, rack_location, item_system, wholesale_rate, retail_margin, unit_capacity, capacity_unit, notes, image_path, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+   336→            $pdo->prepare($sql)->execute([
+   337→                $orig['category_id'], $orig['name_bn'] . ' (কপি)', $orig['name_en'] . ' (Copy)',
+   338→                $orig['brand'], $orig['rack_location'], $orig['item_system'],
+   339→                $orig['wholesale_rate'], $orig['retail_margin'],
+   340→                $orig['unit_capacity'], $orig['capacity_unit'], $orig['notes'], $new_img, $now, $now
+   341→            ]);
+   342→            $_SESSION['flash_msg'] = ["আইটেম ক্লোন করা হয়েছে / Item cloned!", "success"];
+   343→        }
+   344→    }
+   345→
+   346→    elseif ($action === 'save_item') {
+   347→        $id = !empty($_POST['item_id']) ? (int)$_POST['item_id'] : 0;
+   348→        $cat_id = !empty($_POST['category_id']) ? (int)$_POST['category_id'] : null;
+   349→        $name_bn = trim($_POST['name_bn'] ?? '');
+   350→        $name_en = trim($_POST['name_en'] ?? '');
+   351→        $brand = trim($_POST['brand'] ?? '');
+   352→        $rack = trim($_POST['rack_location'] ?? '');
+   353→        $system = in_array($_POST['item_system'], ['coil', 'pipe', 'packet', 'piece']) ? $_POST['item_system'] : 'piece';
+   354→        $pricing_mode = $_POST['pricing_mode'] ?? 'ws_to_ret';
+   355→
+   356→        if ($pricing_mode === 'ret_to_ws') {
+   357→            $ret_input = max(0, (float)($_POST['retail_direct_rate'] ?? 0));
+   358→            $disc_pct = min(99.9, max(0, (float)($_POST['discount_percent'] ?? 0)));
+   359→            $wholesale = round($ret_input * (1 - ($disc_pct / 100)), 2);
+   360→            $margin = ($wholesale > 0) ? round((($ret_input - $wholesale) / $wholesale) * 100, 3) : 0;
+   361→        } else {
+   362→            $wholesale = max(0, (float)($_POST['wholesale_rate'] ?? 0));
+   363→            $margin = max(0, (float)($_POST['retail_margin'] ?? 15));
+   364→        }
+   365→
+   366→        $capacity = max(0.01, (float)($_POST['unit_capacity'] ?? 1));
+   367→        $cap_unit = in_array($_POST['capacity_unit'] ?? 'gaj', ['gaj', 'meter']) ? $_POST['capacity_unit'] : 'gaj';
+   368→        $notes = trim($_POST['notes'] ?? '');
+   369→        $remove_img = !empty($_POST['remove_image']);
+   370→
+   371→        if (empty($name_bn) && empty($name_en)) {
+   372→            $_SESSION['flash_msg'] = ["কমপক্ষে একটি নাম লিখুন / Please enter item name.", "error"];
+   373→        } else {
+   374→            if (empty($name_bn)) $name_bn = $name_en;
+   375→            if (empty($name_en)) $name_en = $name_bn;
+   376→
+   377→            $image_path = $_POST['existing_image'] ?? '';
+   378→            if ($remove_img && !empty($image_path)) {
+   379→                if (file_exists(__DIR__ . '/' . $image_path)) @unlink(__DIR__ . '/' . $image_path);
+   380→                $image_path = '';
+   381→            }
+   382→
+   383→            if (isset($_FILES['item_image']) && $_FILES['item_image']['error'] === UPLOAD_ERR_OK) {
+   384→                $tmp_name = $_FILES['item_image']['tmp_name'];
+   385→                $finfo = new finfo(FILEINFO_MIME_TYPE);
+   386→                $mime = $finfo->file($tmp_name);
+   387→                $allowed_mimes = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'];
+   388→
+   389→                if (array_key_exists($mime, $allowed_mimes)) {
+   390→                    $ext = $allowed_mimes[$mime];
+   391→                    $new_filename = 'shop_uploads/item_' . uniqid() . '.' . $ext;
+   392→                    if (move_uploaded_file($tmp_name, __DIR__ . '/' . $new_filename)) {
+   393→                        if (!empty($image_path) && file_exists(__DIR__ . '/' . $image_path)) {
+   394→                            @unlink(__DIR__ . '/' . $image_path);
+   395→                        }
+   396→                        $image_path = $new_filename;
+   397→                    }
+   398→                } else {
+   399→                    $_SESSION['flash_msg'] = ["শুধুমাত্র JPG, PNG বা WEBP ছবি আপলোড করা যাবে!", "error"];
+   400→                    header("Location: " . $_SERVER['PHP_SELF']);
+   401→                    exit;
+   402→                }
+   403→            }
+   404→
+   405→            if ($id > 0) {
+   406→                $sql = "UPDATE items SET category_id=?, name_bn=?, name_en=?, brand=?, rack_location=?, item_system=?, wholesale_rate=?, retail_margin=?, unit_capacity=?, capacity_unit=?, notes=?, image_path=?, updated_at=? WHERE id=?";
+   407→                $pdo->prepare($sql)->execute([$cat_id, $name_bn, $name_en, $brand, $rack, $system, $wholesale, $margin, $capacity, $cap_unit, $notes, $image_path, $now, $id]);
+   408→                $_SESSION['flash_msg'] = ["তথ্য আপডেট হয়েছে / Item updated!", "success"];
+   409→            } else {
+   410→                $sql = "INSERT INTO items (category_id, name_bn, name_en, brand, rack_location, item_system, wholesale_rate, retail_margin, unit_capacity, capacity_unit, notes, image_path, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+   411→                $pdo->prepare($sql)->execute([$cat_id, $name_bn, $name_en, $brand, $rack, $system, $wholesale, $margin, $capacity, $cap_unit, $notes, $image_path, $now, $now]);
+   412→                $_SESSION['flash_msg'] = ["নতুন আইটেম যুক্ত হয়েছে / New item added!", "success"];
+   413→            }
+   414→        }
+   415→    }
+   416→
+   417→    elseif ($action === 'batch_retail_discount') {
+   418→        $target_cat = $_POST['disc_cat_id'] ?? 'all';
+   419→        $disc_pct = min(99.9, max(0, (float)($_POST['disc_percent'] ?? 0)));
+   420→
+   421→        if ($disc_pct > 0) {
+   422→            $where = "";
+   423→            if ($target_cat !== 'all') {
+   424→                $allC = $pdo->query("SELECT id, parent_id FROM categories")->fetchAll();
+   425→                $getDesc = function($pid) use (&$getDesc, $allC) {
+   426→                    $res = [(int)$pid];
+   427→                    foreach ($allC as $c) {
+   428→                        if ((int)$c['parent_id'] === (int)$pid) {
+   429→                            $res = array_merge($res, $getDesc($c['id']));
+   430→                        }
+   431→                    }
+   432→                    return $res;
+   433→                };
+   434→                $ids = $getDesc((int)$target_cat);
+   435→                $in = implode(',', array_map('intval', $ids));
+   436→                $where = " WHERE category_id IN ($in)";
+   437→            }
+   438→
+   439→            $targetItems = $pdo->query("SELECT id, wholesale_rate, retail_margin FROM items $where")->fetchAll();
+   440→            $updStmt = $pdo->prepare("UPDATE items SET wholesale_rate = ?, retail_margin = ?, updated_at = ? WHERE id = ?");
+   441→
+   442→            foreach ($targetItems as $ti) {
+   443→                $currRetail = (float)$ti['wholesale_rate'] * (1 + ((float)$ti['retail_margin'] / 100));
+   444→                if ($currRetail > 0) {
+   445→                    $newWs = round($currRetail * (1 - ($disc_pct / 100)), 2);
+   446→                    $newMargin = ($newWs > 0) ? round((($currRetail - $newWs) / $newWs) * 100, 3) : 0;
+   447→                    $updStmt->execute([$newWs, $newMargin, $now, $ti['id']]);
+   448→                }
+   449→            }
+   450→            $_SESSION['flash_msg'] = ["নির্বাচিত ব্যাচের খুচরা রেট থেকে {$disc_pct}% ডিসকাউন্টে পাইকারি রেট সেট হয়েছে!", "success"];
+   451→        }
+   452→    }
+   453→
+   454→    elseif ($action === 'bulk_price_update') {
+   455→        $target_cat = $_POST['bulk_cat_id'] ?? 'all';
+   456→        $change_type = $_POST['change_type'] ?? 'percent';
+   457→        $direction = $_POST['direction'] ?? 'inc';
+   458→        $val = max(0, (float)($_POST['change_value'] ?? 0));
+   459→
+   460→        if ($val > 0) {
+   461→            $sign = ($direction === 'inc') ? 1 : -1;
+   462→            $where = "";
+   463→
+   464→            if ($target_cat !== 'all') {
+   465→                $allC = $pdo->query("SELECT id, parent_id FROM categories")->fetchAll();
+   466→                $getDesc = function($pid) use (&$getDesc, $allC) {
+   467→                    $res = [(int)$pid];
+   468→                    foreach ($allC as $c) {
+   469→                        if ((int)$c['parent_id'] === (int)$pid) {
+   470→                            $res = array_merge($res, $getDesc($c['id']));
+   471→                        }
+   472→                    }
+   473→                    return $res;
+   474→                };
+   475→                $ids = $getDesc((int)$target_cat);
+   476→                $in = implode(',', array_map('intval', $ids));
+   477→                $where = " WHERE category_id IN ($in)";
+   478→            }
+   479→
+   480→            if ($change_type === 'percent') {
+   481→                $factor = 1 + ($sign * ($val / 100));
+   482→                $pdo->exec("UPDATE items SET wholesale_rate = GREATEST(0, ROUND(wholesale_rate * $factor, 2)), updated_at = '$now' $where");
+   483→            } else {
+   484→                $delta = $sign * $val;
+   485→                $pdo->exec("UPDATE items SET wholesale_rate = GREATEST(0, ROUND(wholesale_rate + ($delta), 2)), updated_at = '$now' $where");
+   486→            }
+   487→            $_SESSION['flash_msg'] = ["বাল্ক প্রাইস আপডেট সম্পন্ন হয়েছে!", "success"];
+   488→        }
+   489→    }
+   490→
+   491→    elseif ($action === 'save_due') {
+   492→        $cust_id = !empty($_POST['customer_id']) ? (int)$_POST['customer_id'] : null;
+   493→        $cname = trim($_POST['customer_name'] ?? '');
+   494→        $cphone = trim($_POST['customer_phone'] ?? '');
+   495→        $ctype = trim($_POST['customer_type'] ?? 'Customer');
+   496→        $details = trim($_POST['memo_details'] ?? '');
+   497→        $memo_json = $_POST['memo_json'] ?? '[]';
+   498→        $total = max(0, (float)($_POST['total_amount'] ?? 0));
+   499→        $paid = max(0, (float)($_POST['paid_amount'] ?? 0));
+   500→        $due = max(0, $total - $paid);
+   501→        $entry_date = !empty($_POST['entry_date']) ? date('Y-m-d H:i:s', strtotime($_POST['entry_date'] . ' ' . date('H:i:s'))) : $now;
+   502→
+   503→        if (!empty($cname) && $total > 0) {
+   504→            if (!$cust_id) {
+   505→                $chk = $pdo->prepare("SELECT id FROM customers WHERE name = ? AND phone = ? LIMIT 1");
+   506→                $chk->execute([$cname, $cphone]);
+   507→                $existC = $chk->fetch();
+   508→                if ($existC) {
+   509→                    $cust_id = (int)$existC['id'];
+   510→                } else {
+   511→                    $pdo->prepare("INSERT INTO customers (name, phone, customer_type, created_at) VALUES (?, ?, ?, ?)")
+   512→                        ->execute([$cname, $cphone, $ctype, $entry_date]);
+   513→                    $cust_id = (int)$pdo->lastInsertId();
+   514→                }
+   515→            }
+   516→
+   517→            $stmt = $pdo->prepare("INSERT INTO due_ledger (customer_id, customer_name, customer_phone, customer_type, memo_details, memo_json, total_amount, paid_amount, due_amount, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+   518→            $stmt->execute([$cust_id, $cname, $cphone, $ctype, $details, $memo_json, $total, $paid, $due, $entry_date, $entry_date]);
+   519→            $_SESSION['flash_msg'] = ["মেমো সেভ হয়েছে! (Customer ID #$cust_id)", "success"];
+   520→        }
+   521→    }
+   522→
+   523→    elseif ($action === 'pay_due' && !empty($_POST['due_id'])) {
+   524→        $did = (int)$_POST['due_id'];
+   525→        $pay_now = max(0, (float)($_POST['pay_now'] ?? 0));
+   526→        if ($pay_now > 0) {
+   527→            $pdo->prepare("UPDATE due_ledger SET paid_amount = paid_amount + ?, due_amount = GREATEST(0, due_amount - ?), updated_at = ? WHERE id = ?")->execute([$pay_now, $pay_now, $now, $did]);
+   528→            $_SESSION['flash_msg'] = ["বকেয়া টাকা জমা নেওয়া হয়েছে!", "success"];
+   529→        }
+   530→    }
+   531→
+   532→    elseif ($action === 'delete_due' && !empty($_POST['due_id'])) {
+   533→        $did = (int)$_POST['due_id'];
+   534→        $pdo->prepare("DELETE FROM due_ledger WHERE id = ?")->execute([$did]);
+   535→        $_SESSION['flash_msg'] = ["মেমো হিসাব মুছে ফেলা হয়েছে / Entry deleted.", "success"];
+   536→    }
+   537→
+   538→    elseif ($action === 'save_return_exchange') {
+   539→        $cust_id = !empty($_POST['ret_cust_id']) ? (int)$_POST['ret_cust_id'] : null;
+   540→        $cname = trim($_POST['ret_cust_name'] ?? 'Walk-in Customer');
+   541→        if ($cname === '') $cname = 'Walk-in Customer';
+   542→        $cphone = trim($_POST['ret_cust_phone'] ?? '');
+   543→        $cond = ($_POST['return_condition'] === 'defective') ? 'defective' : 'good';
+   544→        $ret_items = trim($_POST['returned_items_text'] ?? '');
+   545→        $ret_total = max(0, (float)($_POST['returned_total'] ?? 0));
+   546→        $exc_items = trim($_POST['exchanged_items_text'] ?? '');
+   547→        $exc_total = max(0, (float)($_POST['exchanged_total'] ?? 0));
+   548→        $net_bal = $exc_total - $ret_total;
+   549→        $settled_cash = max(0, (float)($_POST['settled_cash_amount'] ?? 0));
+   550→        $notes = trim($_POST['ret_notes'] ?? '');
+   551→        $ret_date = !empty($_POST['ret_date']) ? date('Y-m-d H:i:s', strtotime($_POST['ret_date'] . ' ' . date('H:i:s'))) : $now;
+   552→
+   553→        if (!empty($ret_items)) {
+   554→            $status_text = 'সমান বদল (Even Exchange)';
+   555→            if ($net_bal > 0) {
+   556→                $rem_due = max(0, $net_bal - $settled_cash);
+   557→                if ($rem_due > 0) {
+   558→                    $status_text = "জমা: ৳" . number_format($settled_cash, 2) . " | বাকি: ৳" . number_format($rem_due, 2);
+   559→                    $due_desc = "🔄 এক্সচেঞ্জ হিসাব (" . date('d-m-Y', strtotime($ret_date)) . "):\nফেরত: $ret_items (৳$ret_total)\nনিয়েছে: $exc_items (৳$exc_total)";
+   560→                    $pdo->prepare("INSERT INTO due_ledger (customer_id, customer_name, customer_phone, customer_type, memo_details, total_amount, paid_amount, due_amount, created_at, updated_at) VALUES (?, ?, ?, 'Exchange Due', ?, ?, ?, ?, ?, ?)")
+   561→                        ->execute([$cust_id, $cname, $cphone, $due_desc, $net_bal, $settled_cash, $rem_due, $ret_date, $ret_date]);
+   562→                } else {
+   563→                    $status_text = "পূর্ণ নগদ আদায় (Paid ৳" . number_format($settled_cash, 2) . ")";
+   564→                }
+   565→            } elseif ($net_bal < 0) {
+   566→                $refund_need = abs($net_bal);
+   567→                $status_text = "কাস্টমারকে ক্যাশ ফেরত: ৳" . number_format($settled_cash, 2) . " (প্রাপ্য ছিল ৳" . number_format($refund_need, 2) . ")";
+   568→            }
+   569→
+   570→            $stmt = $pdo->prepare("INSERT INTO returns_log (customer_id, customer_name, customer_phone, return_condition, returned_items, returned_total, exchanged_items, exchanged_total, net_balance, settled_cash, settlement_status, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+   571→            $stmt->execute([$cust_id, $cname, $cphone, $cond, $ret_items, $ret_total, $exc_items, $exc_total, $net_bal, $settled_cash, $status_text, $notes, $ret_date]);
+   572→
+   573→            $_SESSION['flash_msg'] = ["রিটার্ন / এক্সচেঞ্জ হিসাব সেভ হয়েছে!", "success"];
+   574→        }
+   575→    }
+   576→
+   577→    elseif ($action === 'delete_return' && !empty($_POST['ret_id'])) {
+   578→        $rid = (int)$_POST['ret_id'];
+   579→        $pdo->prepare("DELETE FROM returns_log WHERE id = ?")->execute([$rid]);
+   580→        $_SESSION['flash_msg'] = ["রিটার্ন রেকর্ড মুছে ফেলা হয়েছে / Record deleted.", "success"];
+   581→    }
+   582→
+   583→    elseif ($action === 'restore_backup' && isset($_FILES['backup_file']) && $_FILES['backup_file']['error'] === UPLOAD_ERR_OK) {
+   584→        $json = file_get_contents($_FILES['backup_file']['tmp_name']);
+   585→        $data = json_decode($json, true);
+   586→        if (is_array($data) && isset($data['items'])) {
+   587→            if (!empty($data['customers'])) {
+   588→                $insCust = $pdo->prepare("INSERT IGNORE INTO customers (id, name, phone, address, customer_type, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
+   589→                foreach ($data['customers'] as $cu) {
+   590→                    $insCust->execute([$cu['id'], $cu['name'], $cu['phone'] ?? '', $cu['address'] ?? '', $cu['customer_type'] ?? 'Customer', $cu['notes'] ?? '', $cu['created_at'] ?? $now]);
+   591→                }
+   592→            }
+   593→            if (!empty($data['categories'])) {
+   594→                $insCat = $pdo->prepare("INSERT IGNORE INTO categories (id, parent_id, name_bn, name_en, color_code) VALUES (?, ?, ?, ?, ?)");
+   595→                foreach ($data['categories'] as $c) {
+   596→                    $insCat->execute([$c['id'], $c['parent_id'], $c['name_bn'], $c['name_en'], $c['color_code'] ?? '#0f766e']);
+   597→                }
+   598→            }
+   599→            $insItem = $pdo->prepare("INSERT INTO items (category_id, name_bn, name_en, brand, rack_location, item_system, wholesale_rate, retail_margin, unit_capacity, capacity_unit, is_shortage, notes, image_path, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+   600→            foreach ($data['items'] as $it) {
+   601→                $insItem->execute([
+   602→                    $it['category_id'] ?? null, $it['name_bn'], $it['name_en'], $it['brand'] ?? '',
+   603→                    $it['rack_location'] ?? '', $it['item_system'] ?? 'piece', $it['wholesale_rate'] ?? 0,
+   604→                    $it['retail_margin'] ?? 15, $it['unit_capacity'] ?? 1,
+   605→                    $it['capacity_unit'] ?? 'gaj', $it['is_shortage'] ?? 0, $it['notes'] ?? '', $it['image_path'] ?? '',
+   606→                    $it['created_at'] ?? $now, $it['updated_at'] ?? $now
+   607→                ]);
+   608→            }
+   609→            $_SESSION['flash_msg'] = ["ব্যাকআপ রিস্টোর সফল হয়েছে!", "success"];
+   610→        } else {
+   611→            $_SESSION['flash_msg'] = ["সঠিক ব্যাকআপ JSON ফাইল দিন!", "error"];
+   612→        }
+   613→    }
+   614→
+   615→    header("Location: " . $_SERVER['PHP_SELF']);
+   616→    exit;
+   617→}
+   618→
+   619→$message = '';
+   620→$msg_type = '';
+   621→if (!empty($_SESSION['flash_msg'])) {
+   622→    [$message, $msg_type] = $_SESSION['flash_msg'];
+   623→    unset($_SESSION['flash_msg']);
+   624→}
+   625→
+   626→// ==========================================
+   627→// ৫. ডাটা ফেচিং ও ক্যাটাগরি বিল্ডার
+   628→// ==========================================
+   629→$rawCats = $pdo->query("SELECT * FROM categories ORDER BY id ASC")->fetchAll();
+   630→$catMap = [];
+   631→foreach ($rawCats as $idx => $c) {
+   632→    if (empty($c['color_code'])) {
+   633→        $c['color_code'] = $DEFAULT_COLORS[$idx % count($DEFAULT_COLORS)];
+   634→    }
+   635→    $catMap[(int)$c['id']] = $c;
+   636→}
+   637→
+   638→function getCategoryFullPath($catId, $catMap, $lang = 'bn') {
+   639→    $path = [];
+   640→    $visited = [];
+   641→    $curr = (int)$catId;
+   642→    while ($curr && isset($catMap[$curr]) && !in_array($curr, $visited)) {
+   643→        $visited[] = $curr;
+   644→        array_unshift($path, $lang === 'bn' ? $catMap[$curr]['name_bn'] : $catMap[$curr]['name_en']);
+   645→        $curr = (int)($catMap[$curr]['parent_id'] ?? 0);
+   646→    }
+   647→    return implode(' > ', $path);
+   648→}
+   649→
+   650→function getCategoryColor($catId, $catMap) {
+   651→    $curr = (int)$catId;
+   652→    $visited = [];
+   653→    while ($curr && isset($catMap[$curr]) && !in_array($curr, $visited)) {
+   654→        $visited[] = $curr;
+   655→        if (!empty($catMap[$curr]['color_code'])) {
+   656→            return $catMap[$curr]['color_code'];
+   657→        }
+   658→        $curr = (int)($catMap[$curr]['parent_id'] ?? 0);
+   659→    }
+   660→    return '#64748b';
+   661→}
+   662→
+   663→function buildCategoryTree($catMap, $parentId = 0, $depth = 0) {
+   664→    $result = [];
+   665→    foreach ($catMap as $id => $cat) {
+   666→        $pid = (int)($cat['parent_id'] ?? 0);
+   667→        if ($pid === $parentId) {
+   668→            $cat['depth'] = $depth;
+   669→            $cat['path_bn'] = getCategoryFullPath($id, $catMap, 'bn');
+   670→            $cat['path_en'] = getCategoryFullPath($id, $catMap, 'en');
+   671→            $result[] = $cat;
+   672→            $children = buildCategoryTree($catMap, $id, $depth + 1);
+   673→            $result = array_merge($result, $children);
+   674→        }
+   675→    }
+   676→    return $result;
+   677→}
+   678→
+   679→$categoryTree = buildCategoryTree($catMap);
+   680→$rootCategories = [];
+   681→$cleanCatList = [];
+   682→
+   683→foreach ($catMap as $id => $c) {
+   684→    $pid = (int)($c['parent_id'] ?? 0);
+   685→    if ($pid === 0) $rootCategories[] = $c;
+   686→    $cleanCatList[] = [
+   687→        'id' => (int)$c['id'],
+   688→        'parent_id' => $pid,
+   689→        'name_bn' => $c['name_bn'],
+   690→        'name_en' => $c['name_en'],
+   691→        'color_code' => $c['color_code']
+   692→    ];
+   693→}
+   694→
+   695→$items = $pdo->query("SELECT * FROM items ORDER BY id DESC")->fetchAll();
+   696→$shortageCount = 0;
+   697→$quickSearchCatalog = []; // মেমো পেজের ভেতরে দ্রুত সার্চ করে আইটেম যোগ করার জন্য
+   698→
+   699→foreach ($items as $it) {
+   700→    if (!empty($it['is_shortage'])) $shortageCount++;
+   701→
+   702→    $ws = (float)$it['wholesale_rate'];
+   703→    $retMargin = (float)$it['retail_margin'];
+   704→    $cap = max(0.01, (float)$it['unit_capacity']);
+   705→    $multRet = 1 + ($retMargin / 100);
+   706→    $sys = $it['item_system'];
+   707→
+   708→    $units = [];
+   709→    if ($sys === 'coil') {
+   710→        $totalGaj = ($it['capacity_unit'] === 'meter') ? ($cap * 1.09361) : $cap;
+   711→        $totalMeter = ($it['capacity_unit'] === 'meter') ? $cap : ($cap * 0.9144);
+   712→        $totalFeet = $totalGaj * 3;
+   713→        $units[] = ['unit' => 'গজ (খুচরা)', 'rate' => round(($ws / $totalGaj) * $multRet, 2)];
+   714→        $units[] = ['unit' => 'মিটার (খুচরা)', 'rate' => round(($ws / $totalMeter) * $multRet, 2)];
+   715→        $units[] = ['unit' => 'ফিট (খুচরা)', 'rate' => round(($ws / $totalFeet) * $multRet, 2)];
+   716→        $units[] = ['unit' => 'কয়েল (খুচরা)', 'rate' => round($ws * $multRet, 2)];
+   717→        $units[] = ['unit' => 'কয়েল (পাইকারি)', 'rate' => round($ws, 2)];
+   718→    } elseif ($sys === 'pipe') {
+   719→        $retPipe = $ws * $multRet;
+   720→        $units[] = ['unit' => 'পিস (খুচরা)', 'rate' => round($retPipe, 2)];
+   721→        $units[] = ['unit' => 'ফিট (খুচরা)', 'rate' => round($retPipe / $cap, 2)];
+   722→        $units[] = ['unit' => 'পিস (পাইকারি)', 'rate' => round($ws, 2)];
+   723→    } elseif ($sys === 'packet') {
+   724→        $wsPiece = $ws / $cap;
+   725→        $units[] = ['unit' => 'পিস (খুচরা)', 'rate' => round($wsPiece * $multRet, 2)];
+   726→        $units[] = ['unit' => 'বক্স (খুচরা)', 'rate' => round($ws * $multRet, 2)];
+   727→        $units[] = ['unit' => 'বক্স (পাইকারি)', 'rate' => round($ws, 2)];
+   728→    } else {
+   729→        $units[] = ['unit' => 'পিস (খুচরা)', 'rate' => round($ws * $multRet, 2)];
+   730→        $units[] = ['unit' => 'পিস (পাইকারি)', 'rate' => round($ws, 2)];
+   731→    }
+   732→
+   733→    $quickSearchCatalog[] = [
+   734→        'id' => (int)$it['id'],
+   735→        'name' => $it['name_bn'],
+   736→        'brand' => $it['brand'],
+   737→        'units' => $units
+   738→    ];
+   739→}
+   740→
+   741→$customersList = $pdo->query("SELECT * FROM customers ORDER BY id DESC")->fetchAll();
+   742→$allMemosList = $pdo->query("SELECT * FROM due_ledger ORDER BY id DESC")->fetchAll();
+   743→$totalDueSum = 0;
+   744→$dueOnlyList = [];
+   745→foreach ($allMemosList as $m) {
+   746→    $totalDueSum += (float)$m['due_amount'];
+   747→    if ((float)$m['due_amount'] > 0) {
+   748→        $dueOnlyList[] = $m;
+   749→    }
+   750→}
+   751→
+   752→$returnsList = $pdo->query("SELECT * FROM returns_log ORDER BY id DESC LIMIT 100")->fetchAll();
+   753→$defectiveCount = 0;
+   754→foreach ($returnsList as $r) {
+   755→    if ($r['return_condition'] === 'defective') $defectiveCount++;
+   756→}
+   757→?>
+   758→<!DOCTYPE html>
+   759→<html lang="bn">
+   760→<head>
+   761→    <meta charset="UTF-8">
+   762→    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+   763→    <title><?= SHOP_NAME_BN ?> | স্মার্ট রেট খাতা ও মাল্টি-ড্রাফট POS</title>
+   764→    <style>
+   765→        :root {
+   766→            --primary: #0f766e;
+   767→            --primary-dark: #115e59;
+   768→            --bg: #f1f5f9;
+   769→            --card: #ffffff;
+   770→            --text: #0f172a;
+   771→            --muted: #64748b;
+   772→            --border: #cbd5e1;
+   773→        }
+   774→        * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+   775→        body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding-bottom: 90px; }
+   776→
+   777→        body.hide-wholesale .ws-secret { display: none !important; }
+   778→        body.hide-wholesale .rates-split-wrapper { grid-template-columns: 1fr !important; }
+   779→
+   780→        /* ==============================================================
+   781→           ফুল-পেজ মেমো ও মাল্টি-ড্রাফট ওয়ার্কস্পেস (Full Page Memo Workspace)
+   782→           ============================================================== */
+   783→        #fullPageMemoWorkspace {
+   784→            display: none;
+   785→            position: fixed;
+   786→            inset: 0;
+   787→            bottom: 54px; /* নিচের নেভিগেশন বার দৃশ্যমান থাকবে */
+   788→            z-index: 95;
+   789→            background: #f1f5f9;
+   790→            overflow-y: auto;
+   791→            flex-direction: column;
+   792→        }
+   793→        body.memo-page-active #fullPageMemoWorkspace {
+   794→            display: flex;
+   795→        }
+   796→        body.memo-page-active #mainRateKhataWrapper {
+   797→            display: none;
+   798→        }
+   799→
+   800→        .memo-top-bar {
+
+[showing lines 1-800 of 3528; use offset=801 with limit to continue reading]

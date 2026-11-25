@@ -1,0 +1,161 @@
+'use client';
+
+// ============================================================
+// ইলেকট্রিক্যাল শপ — স্মার্ট রেট খাতা ও মাল্টি-ড্রাফট POS
+// Offline-First Full-Stack (IndexedDB/Dexie ⇄ /api/sync ⇄ TiDB MySQL)
+// ============================================================
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import LoginScreen from '@/components/app/LoginScreen';
+import AppHeader from '@/components/app/AppHeader';
+import CategoryTabs from '@/components/app/CategoryTabs';
+import ItemCard from '@/components/app/ItemCard';
+import BottomNav from '@/components/app/BottomNav';
+import MemoWorkspace from '@/components/app/MemoWorkspace';
+import CustomerModal from '@/components/app/CustomerModal';
+import DueModal from '@/components/app/DueModal';
+import ReturnModal from '@/components/app/ReturnModal';
+import CategoryModal from '@/components/app/CategoryModal';
+import ToolsModal from '@/components/app/ToolsModal';
+import ItemFormModal from '@/components/app/ItemFormModal';
+import PhotoModal from '@/components/app/PhotoModal';
+import { ensureSeeded } from '@/lib/dexie/bootstrap';
+import { startSyncEngine } from '@/lib/dexie/sync';
+import { useUIStore } from '@/lib/uiStore';
+import { useActionsStore } from '@/lib/actionsStore';
+import { useItems, useCategories, useCustomers, useDues, useReturns } from '@/hooks/useAppData';
+import { buildCatMap, getAllDescendantIds } from '@/lib/categoryUtils';
+import { isUnlocked, loadMemoOpen, saveMemoOpen, saveUIState } from '@/lib/localStore';
+
+export default function Page() {
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  );
+  const [unlocked, setUnlocked] = useState(false);
+
+  const items = useItems();
+  const categories = useCategories();
+  const customers = useCustomers();
+  const dues = useDues();
+  const returns = useReturns();
+
+  const {
+    activeCategoryId, searchQuery, shortageOnly, privacy, memoOpen,
+    exchangePickMode, toast, hydrate, setMemoOpen,
+  } = useUIStore();
+
+  // ---------- মাউন্ট: seed → sync-engine → স্টেট রিস্টোর ----------
+  useEffect(() => {
+    (async () => {
+      await ensureSeeded(); // প্রথমবার: dump-ডাটা IndexedDB-তে
+      setUnlocked(isUnlocked());
+      startSyncEngine();   // অটো-সিঙ্ক: online ইভেন্ট + ৩০ সেকেন্ড পোলিং
+      useActionsStore.getState().init(); // মেমো ড্রাফট লোড (localStorage)
+      hydrate(); // UI স্টেট রিস্টোর (sessionStorage)
+      const memoWas = loadMemoOpen();
+      if (memoWas) setMemoOpen(true);
+    })();
+  }, []);
+
+  // ---------- body ক্লাস ম্যানেজমেন্ট ----------
+  useEffect(() => {
+    if (!mounted) return;
+    const b = document.body;
+    b.classList.toggle('hide-wholesale', privacy);
+    b.classList.toggle('memo-page-active', memoOpen);
+    b.classList.toggle('exchange-pick-mode', exchangePickMode);
+    saveMemoOpen(memoOpen);
+    saveUIState({
+      activeCategoryId, searchQuery, shortageOnly, showWholesale: !privacy,
+    });
+  }, [mounted, privacy, memoOpen, exchangePickMode, activeCategoryId, searchQuery, shortageOnly]);
+
+  const map = useMemo(() => buildCatMap(categories), [categories]);
+
+  // ---------- আইটেম ফিল্টারিং (PHP filterItems-এর পোর্ট) ----------
+  const allowedCatIds = useMemo(() => {
+    if (activeCategoryId === 'all') return null;
+    return new Set(getAllDescendantIds(activeCategoryId, map));
+  }, [activeCategoryId, map]);
+
+  const visibleItems = useMemo(() => {
+    const q = searchQuery.toLowerCase().trim();
+    return items
+      .filter((it) => {
+        const matchesCat = !allowedCatIds || (it.categoryId && allowedCatIds.has(it.categoryId));
+        const matchesShort = !shortageOnly || it.isShortage;
+        const catPathBn = it.categoryId ? (map.get(it.categoryId)?.nameBn || '') : '';
+        const search = `${it.nameBn} ${it.nameEn} ${catPathBn} ${it.brand} ${it.rackLocation} ${it.notes}`.toLowerCase();
+        return matchesCat && matchesShort && search.includes(q);
+      })
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  }, [items, allowedCatIds, shortageOnly, searchQuery, map]);
+
+  // ---------- ব্যাজ গণনা ----------
+  const totalDueSum = useMemo(() => dues.reduce((s, m) => s + m.dueAmount, 0), [dues]);
+  const defectiveCount = useMemo(() => returns.filter(r => r.returnCondition === 'defective').length, [returns]);
+  const shortageCount = useMemo(() => items.filter(i => i.isShortage).length, [items]);
+
+  if (!mounted) return <div className="login-screen"><div className="login-box">⚡ লোড হচ্ছে...</div></div>;
+  if (!unlocked) return <LoginScreen onUnlock={() => setUnlocked(true)} />;
+
+  return (
+    <>
+      <div id="mainRateKhataWrapper">
+        <AppHeader itemCount={visibleItems.length} />
+        <CategoryTabs categories={categories} />
+
+        {toast && (
+          <div className={`alert ${toast.type === 'error' ? 'alert-error' : 'alert-success'}`} role="status">
+            {toast.msg}
+          </div>
+        )}
+
+        <div className="items-list">
+          {visibleItems.length === 0 && (
+            <div className="empty-state">
+              <div className="big">📦</div>
+              এখনো কোনো আইটেম যোগ করা হয়নি! / সার্চ বা ফিল্টারে কিছু পাওয়া যায়নি।
+              <div style={{ marginTop: 6, fontSize: 12 }}>উপরের &quot;+ নতুন&quot; বাটনে ক্লিক করে আপনার দোকানের মাল যোগ করুন।</div>
+            </div>
+          )}
+          {visibleItems.map((it) => <ItemCard key={it.id} item={it} map={map} />)}
+        </div>
+      </div>
+
+      {/* এক্সচেঞ্জ পিক মোড ব্যানার */}
+      {exchangePickMode && (
+        <div className="exchange-pick-banner">
+          <span>🔄 বদলে যে মাল নেবেন তার &quot;+বদলে নিন&quot; চাপুন</span>
+          <button
+            type="button"
+            style={{ background: 'rgba(0,0,0,0.2)', border: '1px solid rgba(255,255,255,0.4)', color: '#fff', borderRadius: 8, padding: '5px 10px', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}
+            onClick={() => { useUIStore.getState().setExchangePickMode(false); useUIStore.getState().setOpenModal('return'); }}
+          >ফিরে যান ↩</button>
+        </div>
+      )}
+
+      <MemoWorkspace />
+
+      <BottomNav
+        customerCount={customers.length}
+        defectiveCount={defectiveCount}
+        totalDue={totalDueSum}
+        shortageCount={shortageCount}
+      />
+
+      {/* মোডালসমূহ */}
+      <ItemFormModal categories={categories} />
+      <CustomerModal />
+      <DueModal />
+      <ReturnModal />
+      <CategoryModal />
+      <ToolsModal />
+      <PhotoModal />
+
+      {/* ইউনিভার্সাল প্রিন্ট এরিয়া */}
+      <div id="universalPrintArea" />
+    </>
+  );
+}

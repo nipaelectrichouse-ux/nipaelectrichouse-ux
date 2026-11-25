@@ -1,0 +1,197 @@
+'use client';
+
+// আইটেম কার্ড — হার-স্প্লিট বক্স + ইনলাইন ক্যালকুলেটর (PHP-র হুবহু পোর্ট)
+// + অফলাইন ছবি প্রিভিউ (pending-img Blob) + সিঙ্ক-বাকি ট্যাগ
+import { useEffect, useMemo, useState } from 'react';
+import { db, dirty } from '@/lib/dexie/db';
+import { computeRates, unitOptions, cardRateLines } from '@/lib/rateMath';
+import { getFullPath, catName, type CatMap } from '@/lib/categoryUtils';
+import { useUIStore } from '@/lib/uiStore';
+import { useActionsStore } from '@/lib/actionsStore';
+import { getPendingImageUrl } from '@/lib/imageStore';
+import { fmtDateShort, money } from '@/lib/format';
+import type { ItemRec } from '@/lib/types';
+
+const SYS_LABELS: Record<string, { bn: string; en: string }> = {
+  coil: { bn: 'কয়েল', en: 'Coil' },
+  pipe: { bn: 'পাইপ', en: 'Pipe' },
+  packet: { bn: 'প্যাকেট', en: 'Packet' },
+  piece: { bn: 'পিস', en: 'Piece' },
+};
+
+export default function ItemCard({ item, map }: { item: ItemRec; map: CatMap }) {
+  const { lang, setPhotoItem, setEditingItem, setOpenModal, showToast, exchangePickMode } = useUIStore();
+  const actions = useActionsStore();
+  const [qty, setQty] = useState('');
+  const [unitIdx, setUnitIdx] = useState(0);
+
+  const rates = useMemo(
+    () => computeRates(item.itemSystem, item.wholesaleRate, item.retailMargin, item.unitCapacity, item.capacityUnit),
+    [item.itemSystem, item.wholesaleRate, item.retailMargin, item.unitCapacity, item.capacityUnit]
+  );
+  const options = useMemo(() => unitOptions(rates), [rates]);
+  const lines = useMemo(() => cardRateLines(rates), [rates]);
+  const name = lang === 'bn' ? item.nameBn : item.nameEn;
+  const cat = item.categoryId ? map.get(item.categoryId) : null;
+  const catColor = cat?.colorCode || '#64748b';
+  const catPath = item.categoryId ? getFullPath(item.categoryId, map, lang) : '';
+  const sysLabel = SYS_LABELS[item.itemSystem] ? SYS_LABELS[item.itemSystem][lang] : item.itemSystem;
+
+  // অফলাইনে জমা থাকা ছবির প্রিভিউ (blob URL)
+  const isPendingImg = item.imagePath.startsWith('pending-img:');
+  const [pendingUrl, setPendingUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let u: string | null = null;
+    if (isPendingImg) {
+      getPendingImageUrl(item.imagePath).then((v) => { u = v; setPendingUrl(v); });
+    }
+    return () => { if (u) URL.revokeObjectURL(u); };
+  }, [item.imagePath, isPendingImg]);
+  const displaySrc = isPendingImg ? pendingUrl : item.imagePath;
+
+  const searchBlob = `${item.nameBn} ${item.nameEn} ${catPath} ${getFullPath(item.categoryId || '', map, lang === 'bn' ? 'en' : 'bn')} ${item.brand} ${item.rackLocation} ${item.notes}`.toLowerCase();
+
+  async function toggleShortage() {
+    const rec = dirty({ ...item, isShortage: !item.isShortage });
+    await db.items.put(rec);
+    showToast('অর্ডার লিস্ট আপডেট হয়েছে');
+  }
+
+  async function cloneItem() {
+    const copy = dirty({ ...item, id: 'x' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7) });
+    copy.nameBn = item.nameBn + ' (কপি)';
+    copy.nameEn = item.nameEn + ' (Copy)';
+    copy.createdAt = new Date().toISOString();
+    copy.isShortage = false;
+    await db.items.put(copy);
+    showToast('আইটেম ক্লোন করা হয়েছে!');
+  }
+
+  async function deleteItem() {
+    if (!confirm('ডিলিট করতে চান?')) return;
+    const rec = dirty({ ...item, deleted: 1 });
+    await db.items.put(rec);
+    showToast('আইটেম মুছে ফেলা হয়েছে / Item deleted.');
+  }
+
+  const opt = options[Math.min(unitIdx, options.length - 1)];
+  const result = (parseFloat(qty) || 0) * (opt ? opt.rate : 0);
+
+  function addToMemo() {
+    const q = parseFloat(qty) || 0;
+    if (!opt || q <= 0) return;
+    actions.addToActiveDraft({
+      name, qty: q, unit: opt.unit, rate: opt.rate,
+      total: Math.round(q * opt.rate * 100) / 100,
+    });
+    setQty('');
+  }
+  function quickReturn() {
+    const q = parseFloat(qty) || 0;
+    const o = opt;
+    if (!o) return;
+    actions.addReturnItem({
+      name, qty: q > 0 ? q : 1, unit: o.unit, rate: o.rate,
+      total: Math.round((q > 0 ? q : 1) * o.rate * 100) / 100,
+    });
+    setQty('');
+  }
+  function pickExchange() {
+    const q = parseFloat(qty) || 0;
+    const o = opt;
+    if (!o) return;
+    actions.addExchangeItem({
+      name, qty: q > 0 ? q : 1, unit: o.unit, rate: o.rate,
+      total: Math.round((q > 0 ? q : 1) * o.rate * 100) / 100,
+    });
+    setQty('');
+  }
+
+  const lastDate = item.updatedAt
+    ? fmtDateShort(new Date(item.updatedAt))
+    : fmtDateShort(item.createdAt);
+
+  return (
+    <div className="item-card" style={{ ['--cat-color' as string]: catColor }} data-search={searchBlob}>
+      <div className="card-top">
+        <div className="item-thumb" onClick={() => { setPhotoItem(item); setOpenModal('photo'); }}>
+          <span className="badge-sys">{sysLabel}</span>
+          {displaySrc ? (
+            <>
+              { }
+              <img src={displaySrc} alt={item.nameEn || item.nameBn} loading="lazy" />
+              <span className="zoom-hint">🔍</span>
+            </>
+          ) : (
+            <div style={{ color: '#64748b', fontSize: 11, textAlign: 'center' }}>📷<br /><span>ছবি নেই</span></div>
+          )}
+        </div>
+
+        <div className="item-info">
+          <div className="item-title-row">
+            <div className="item-name">{name}</div>
+            <div className="mini-actions">
+              <button type="button" className={`btn-mini ${item.isShortage ? 'shortage-on' : ''}`} title="Order List" onClick={toggleShortage}>🛒</button>
+              <button type="button" className="btn-mini" title="Edit" onClick={() => { setEditingItem(item); setOpenModal('itemForm'); }}>✏️</button>
+              <button type="button" className="btn-mini" title="Clone" onClick={cloneItem}>📋</button>
+              <button type="button" className="btn-mini" title="Delete" onClick={deleteItem}>🗑️</button>
+            </div>
+          </div>
+
+          {catPath && <div className="cat-breadcrumb">📁 {catPath}</div>}
+
+          <div className="item-meta">
+            {item.brand && <span>🏷️ {item.brand}</span>}
+            {item.rackLocation && <span>📍 {item.rackLocation}</span>}
+            {lastDate && <span className="date-tag">🕒 {lastDate}</span>}
+            <span className="disc-badge-tag ws-secret">🏷️ পাইকারি ডিসকাউন্ট: {rates.discountPct}%</span>
+            {!item.synced && <span className="sync-tag" title="ইন্টারনেট এলে অটো সিঙ্ক হবে">⇅ সিঙ্ক বাকি</span>}
+          </div>
+
+          {item.notes && <div className="item-note-inline">📝 {item.notes}</div>}
+        </div>
+      </div>
+
+      <div className="rates-split-wrapper">
+        <div className="rate-col-box ws-col-box ws-secret">
+          <div className="col-header-badge">🏷️ পাইকারি ({rates.discountPct}% ছাড়)</div>
+          {lines.wsLines.map(([l, v]) => (
+            <div className="rate-line" key={l}><span className="lbl">{l}</span><span className="val">{v}</span></div>
+          ))}
+        </div>
+        <div className="rate-col-box ret-col-box">
+          <div className="col-header-badge">🛒 খুচরা রেট (Retail)</div>
+          {lines.retLines.map(([l, v]) => (
+            <div className="rate-line" key={l}><span className="lbl">{l}</span><span className="val">{v}</span></div>
+          ))}
+        </div>
+      </div>
+
+      <div className="inline-calc">
+        <input
+          type="number" step="any" placeholder="পরিমাণ"
+          value={qty}
+          onChange={(e) => setQty(e.target.value)}
+          aria-label="পরিমাণ"
+        />
+        <select
+          value={unitIdx}
+          onChange={(e) => setUnitIdx(Number(e.target.value))}
+          aria-label="ইউনিট"
+        >
+          {options.map((o, i) => (
+            <option key={o.unit} value={i} className={o.wsSecret ? 'ws-secret' : undefined}>
+              {o.unit} {o.rate > 0 ? `(৳${money(o.rate)})` : ''}
+            </option>
+          ))}
+        </select>
+        <div className="inline-calc-res">৳{result.toFixed(2)}</div>
+        <button type="button" className="btn-add-memo" onClick={addToMemo}>+মেমো</button>
+        <button type="button" className="btn-ret-quick" onClick={quickReturn}>🔄ফেরত</button>
+        {exchangePickMode && (
+          <button type="button" className="btn-pick-exchange" onClick={pickExchange}>+বদলে নিন</button>
+        )}
+      </div>
+    </div>
+  );
+}
