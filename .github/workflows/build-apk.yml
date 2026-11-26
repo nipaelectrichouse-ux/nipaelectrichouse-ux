@@ -64,6 +64,8 @@ jobs:
           # API রুট স্ট্যাটিক এক্সপোর্টে দরকার নেই — ব্যাকএন্ড আলাদাভাবে Vercel-এ থাকে
           rm -rf src/app/api
           NEXT_EXPORT=1 npx next build
+          # পুরনো Android WebView সাপোর্ট: ES2017 সিনট্যাক্স + পলিফিল + এরর রিপোর্টার
+          node scripts/apk-postbuild.mjs
           # লোকাল ছবিগুলো APK-তে বান্ডেল হয়ে যায় (offline-first)
           ls out/ | head -5
 

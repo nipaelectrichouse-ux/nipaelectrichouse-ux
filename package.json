@@ -11,7 +11,7 @@
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:reset": "prisma migrate reset",
-    "build:static": "rm -rf src/app/api && NEXT_EXPORT=1 next build && git checkout -- src/app/api 2>/dev/null || true",
+    "build:static": "rm -rf src/app/api && NEXT_EXPORT=1 next build && node scripts/apk-postbuild.mjs && git checkout -- src/app/api 2>/dev/null || true",
     "cap:add": "npx cap add android",
     "cap:sync": "npx cap sync android",
     "apk:build": "npm run build:static && npx cap sync android && cd android && ./gradlew assembleDebug"
@@ -101,5 +101,8 @@
     "tailwindcss": "^4",
     "tw-animate-css": "^1.3.5",
     "typescript": "^5"
-  }
+  },
+  "browserslist": [
+    "chrome >= 58"
+  ]
 }
