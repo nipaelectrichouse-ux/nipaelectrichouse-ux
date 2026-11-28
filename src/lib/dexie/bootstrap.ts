@@ -1,16 +1,18 @@
 // ============================================================
 // প্রথমবার চালু: phpMyAdmin dump-এর ডাটা IndexedDB-তে সিড
 // synced: false → প্রথম অনলাইন সিঙ্কেই TiDB-তে পাঠিয়ে দেওয়া হয়
+// ফেজ ২: প্রথমবার + পুরনো ইনস্টলে ensureStockLocations() —
+//   কোনো দোকান না থাকলে ডিফল্ট "প্রধান দোকান" ও "প্রধান গুদাম" তৈরি
 // ============================================================
-import { db } from './db';
+import { db, dirty } from './db';
 import { seedCategories, seedCustomers, seedItems, seedDues, seedReturns } from './seed-data';
-import type { CategoryRec, ItemRec, CustomerRec, DueRec, ReturnRec } from '@/lib/types';
+import type { CategoryRec, ItemRec, CustomerRec, DueRec, ReturnRec, ShopRec, WarehouseRec } from '@/lib/types';
 
 const now = Date.now();
 
 export async function ensureSeeded(): Promise<void> {
   const meta = await db.syncMeta.get('seeded');
-  if (meta) return;
+  if (meta) return await ensureStockLocations();
 
   const ts = (s: string): number => {
     const t = new Date(s.replace(' ', 'T')).getTime();
@@ -64,6 +66,35 @@ export async function ensureSeeded(): Promise<void> {
     await db.syncMeta.put({ key: 'seeded', value: 1 });
     await db.syncMeta.put({ key: 'deviceId', value: genDeviceId() });
   });
+  await ensureStockLocations();
+}
+
+/** ফেজ ২: কোনো লোকেশন না থাকলে ডিফল্ট দোকান+গুদাম — পুরনো ইনস্টলেও চলে (idempotent)।
+ *  ⚠️ synced:1 + updatedAt:0 — এই রো-গুলো কখনো পুশ হয় না (শুধু মালিক দোকান এডিট করলে সেটাই যায়);
+ *  সার্ভারে আসল রো এলে পুল-মার্জ লোকাল ডিফল্টকে নতুন সংস্করণে বদলে দেয়।
+ *  এতে নন-মালিক ডিভাইসের সিঙ্ক 403 (settings.manage লেকে পুশ-ব্লক) হওয়া থেকে বাঁচে। */
+export async function ensureStockLocations(): Promise<void> {
+  try {
+    const shopCount = await db.shops.filter(s => !s.deleted).count();
+    const whCount = await db.warehouses.filter(w => !w.deleted).count();
+    const ts = new Date().toISOString();
+    if (shopCount === 0 && whCount === 0) {
+      const shop: ShopRec = {
+        id: 'shop_main', code: 'NPH', name: 'প্রধান দোকান', address: '', phone: '',
+        isActive: true, createdAt: ts,
+        synced: 1, updatedAt: 0, deleted: 0,
+      };
+      const warehouse: WarehouseRec = {
+        id: 'wh_main', name: 'প্রধান গুদাম', address: '', phone: '',
+        isActive: true, createdAt: ts,
+        synced: 1, updatedAt: 0, deleted: 0,
+      };
+      await db.transaction('rw', db.shops, db.warehouses, async () => {
+        await db.shops.put(shop);
+        await db.warehouses.put(warehouse);
+      });
+    }
+  } catch { /* প্রথম-বুটে স্টক-টেবিল যদি এখনো না খুলে থাকে — Dexie v3 খুলবে */ }
 }
 
 function genDeviceId(): string {

@@ -3,11 +3,15 @@
 // টপ হেডার — টাইটেল রো + বাটন রো + সার্চ রো (PHP-র হুবহু ডিজাইন)
 // + সিঙ্ক স্ট্যাটাস ব্যাজ (Online • Synced / Syncing... / Offline Mode)
 // ফেজ ১: কে লগইন আছে (নাম+রোল ব্যাজ), লক/লগআউট, রোল-ভিত্তিক বাটন
-import { useEffect, useRef, useState } from 'react';
+// ফেজ ২: 📦 স্টক-বাটন (কম-স্টক ব্যাজসহ) + অ্যাকটিভ লোকেশন-স্ট্রিপ
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useUIStore } from '@/lib/uiStore';
 import { useSyncStore, syncNow } from '@/lib/dexie/sync';
 import { useAuthStore, useCan } from '@/lib/authClient';
 import { ROLE_LABELS } from '@/lib/permissions';
+import { useItems, useShops, useWarehouses, useStockLevels } from '@/hooks/useAppData';
+import { lowStockAt, locationLabel } from '@/lib/stock';
+import { useStockStore } from '@/lib/stockStore';
 import { StatusPill } from './LoginScreen';
 
 export default function AppHeader({ itemCount }: { itemCount: number }) {
@@ -17,6 +21,27 @@ export default function AppHeader({ itemCount }: { itemCount: number }) {
   const canCreate = useCan('masterdata.create');
   const canAudit = useCan('audit.view');
   const canUsers = useCan('users.manage');
+  const canStock = useCan('stock.view');
+  const canSwitchLoc = useCan('stock.adjust.approve'); // ম্যানেজার+ যে-কোনো লোকেশনে কাজ করতে পারে — সিলেক্টার তাদেরই
+
+  // ফেজ ২ — স্টক-ব্যাজ + লোকেশন-স্ট্রিপ
+  const items = useItems();
+  const levels = useStockLevels();
+  const shops = useShops();
+  const warehouses = useWarehouses();
+  const activeLoc = useStockStore((s) => s.active);
+  const setActive = useStockStore((s) => s.setActive);
+
+  const locationOptions = useMemo(() => ([
+    ...shops.map(s => ({ type: 'shop' as const, id: s.id })),
+    ...warehouses.map(w => ({ type: 'warehouse' as const, id: w.id })),
+  ]), [shops, warehouses]);
+
+  const lowCount = useMemo(
+    () => (activeLoc ? lowStockAt(levels, items, activeLoc).length : 0),
+    [levels, items, activeLoc]
+  );
+
   const [listening, setListening] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -76,6 +101,15 @@ export default function AppHeader({ itemCount }: { itemCount: number }) {
           <button type="button" className="btn-top" onClick={() => setLang(lang === 'bn' ? 'en' : 'bn')}>
             {lang === 'bn' ? 'EN' : 'বাংলা'}
           </button>
+          {canStock && (
+            <button
+              type="button"
+              className="btn-top" title="স্টক ও গুদাম"
+              onClick={() => setOpenModal('stock')}
+            >
+              📦{lowCount > 0 && <span className="nav-badge" style={{ background: '#e11d48', marginLeft: 3 }}>{lowCount}</span>}
+            </button>
+          )}
           {canUsers && (
             <button type="button" className="btn-top" title="ইউজার ও রোল" onClick={() => setOpenModal('users')}>👥</button>
           )}
@@ -105,6 +139,28 @@ export default function AppHeader({ itemCount }: { itemCount: number }) {
         <div className="logged-in-strip">
           <span className="whoami">👤 {auth.user.name}</span>
           <span className="role-badge">{roleBn}</span>
+          {/* ফেজ ২ — অ্যাকটিভ লোকেশন: ম্যানেজার+ বাছতে পারে; স্টাফের নিজেরটাই স্থির (সার্ভার-স্কোপের সাথে মিলবে) */}
+          {activeLoc && locationOptions.length > 0 && (
+            canSwitchLoc ? (
+              <select
+                aria-label="অ্যাকটিভ লোকেশন"
+                value={Math.max(0, locationOptions.findIndex(o => o.type === activeLoc.type && o.id === activeLoc.id))}
+                onChange={(e) => {
+                  const o = locationOptions[parseInt(e.target.value, 10)];
+                  if (o) setActive(o);
+                }}
+                style={{ fontSize: 11, borderRadius: 20, padding: '2px 8px', border: '1px solid #99f6e4', background: '#f0fdfa', color: '#0f766e', fontWeight: 700 }}
+              >
+                {locationOptions.map((o, i) => (
+                  <option key={`${o.type}:${o.id}`} value={i}>{locationLabel(o, shops, warehouses)}</option>
+                ))}
+              </select>
+            ) : (
+              <span className="role-badge" style={{ background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4' }}>
+                {locationLabel(activeLoc, shops, warehouses)}
+              </span>
+            )
+          )}
         </div>
       )}
 

@@ -23,6 +23,8 @@ interface FormState {
   unitCapacity: string; capacityUnit: string;
   electricianMargin: string;
   notes: string; imagePath: string; isShortage: boolean;
+  // ফেজ ২
+  barcode: string; sku: string; minQty: string;
 }
 
 function initialForm(item: ItemRec | null): FormState {
@@ -39,6 +41,8 @@ function initialForm(item: ItemRec | null): FormState {
       electricianMargin: String(item.electricianMargin ?? 8),
       notes: item.notes || '', imagePath: item.imagePath || '',
       isShortage: item.isShortage,
+      barcode: item.barcode || '', sku: item.sku || '',
+      minQty: item.minQty !== undefined && item.minQty !== null ? String(item.minQty) : '',
     };
   }
   return {
@@ -47,6 +51,7 @@ function initialForm(item: ItemRec | null): FormState {
     wholesaleRate: '', retailMargin: '15', retailDirectRate: '', discountPercent: '20',
     unitCapacity: '', capacityUnit: 'gaj', electricianMargin: '8',
     notes: '', imagePath: '', isShortage: false,
+    barcode: '', sku: '', minQty: '',
   };
 }
 
@@ -70,6 +75,18 @@ function ItemFormInner({ item: editingItem, categories }: { item: ItemRec | null
   const [saving, setSaving] = useState(false);
   const [f, setF] = useState<FormState>(() => initialForm(editingItem));
   const set = (patch: Partial<FormState>) => setF((prev) => ({ ...prev, ...patch }));
+
+  /** বারকোড অটো-জেনারেট — 'N' + ৯-ডিজিট; লোকাল আইটেমদের সাথে সংঘর্ষ-যাচাই */
+  async function genBarcode(): Promise<void> {
+    let code = '';
+    for (let i = 0; i < 8; i++) {
+      code = 'N' + String(Math.floor(Math.random() * 1_000_000_000)).padStart(9, '0');
+      const clash = await db.items.filter(x => x.barcode === code && x.id !== editingItem?.id).first();
+      if (!clash) break;
+    }
+    set({ barcode: code });
+    showToast(`🎲 বারকোড: ${code}`);
+  }
 
   // প্রাইসিং লাইভ প্রিভিউ (PHP updateLiveRatePreview)
   const preview = useMemo(() => {
@@ -121,6 +138,14 @@ function ItemFormInner({ item: editingItem, categories }: { item: ItemRec | null
     const nameBn = f.nameBn.trim() || f.nameEn.trim();
     const nameEn = f.nameEn.trim() || nameBn; // PHP-র auto-copy লজিক
 
+    // ফেজ ২ — বারকোড-সংঘর্ষ যাচাই (লোকাল)
+    const barcode = f.barcode.trim();
+    if (barcode) {
+      const clash = await db.items.filter(x => x.barcode === barcode && x.id !== editingItem?.id && !x.deleted).first();
+      if (clash) { showToast('এই বারকোড অন্য আইটেমে আছে — বদলান', 'error'); return; }
+    }
+    const minQtyNum = f.minQty.trim() === '' ? undefined : Math.max(0, parseFloat(f.minQty) || 0);
+
     let ws: number, margin: number;
     if (f.pricingMode === 'ws_to_ret') {
       ws = parseFloat(f.wholesaleRate) || 0;
@@ -145,6 +170,8 @@ function ItemFormInner({ item: editingItem, categories }: { item: ItemRec | null
           unitCapacity: capNum, capacityUnit: f.capacityUnit || 'gaj',
           electricianMargin: parseFloat(f.electricianMargin) || 8,
           notes: f.notes, imagePath: f.imagePath, isShortage: f.isShortage,
+          barcode: barcode || undefined, sku: f.sku.trim() || undefined,
+          minQty: minQtyNum,
         });
         await db.items.put(rec);
         await audit('update', 'Item', rec.id, { before: { nameBn: editingItem.nameBn, wholesaleRate: editingItem.wholesaleRate }, after: { nameBn, wholesaleRate: ws } });
@@ -156,6 +183,8 @@ function ItemFormInner({ item: editingItem, categories }: { item: ItemRec | null
           itemSystem: f.itemSystem, wholesaleRate: ws, electricianMargin: parseFloat(f.electricianMargin) || 8,
           retailMargin: margin, unitCapacity: capNum, capacityUnit: f.capacityUnit || 'gaj',
           isShortage: f.isShortage, notes: f.notes, imagePath: f.imagePath,
+          barcode: barcode || undefined, sku: f.sku.trim() || undefined,
+          minQty: minQtyNum,
           createdAt: now, synced: 0, updatedAt: Date.now(), deleted: 0,
         };
         await db.items.put(dirty(rec));
@@ -219,6 +248,25 @@ function ItemFormInner({ item: editingItem, categories }: { item: ItemRec | null
           <label>র‍্যাক / বক্স লোকেশন</label>
           <input className="form-control" value={f.rackLocation} onChange={(e) => set({ rackLocation: e.target.value })} placeholder="যেমন: Rack-2" />
         </div>
+      </div>
+
+      {/* ফেজ ২ — বারকোড / SKU / ন্যূনতম স্টক */}
+      <div className="form-row-2">
+        <div className="form-group">
+          <label>বারকোড (ঐচ্ছিক)</label>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <input className="form-control" value={f.barcode} onChange={(e) => set({ barcode: e.target.value.trim() })} placeholder="স্ক্যান/টাইপ করুন" />
+            <button type="button" className="unit-add-btn" style={{ flexShrink: 0 }} title="অটো-তৈরি" onClick={() => void genBarcode()}>🎲</button>
+          </div>
+        </div>
+        <div className="form-group">
+          <label>SKU (ঐচ্ছিক)</label>
+          <input className="form-control" value={f.sku} onChange={(e) => set({ sku: e.target.value })} placeholder="যেমন: RM15-BLK" />
+        </div>
+      </div>
+      <div className="form-group">
+        <label>ন্যূনতম স্টক (কম হলে অ্যালার্ট+অর্ডারলিস্ট) — বেস ইউনিটে</label>
+        <input type="number" step="any" min="0" className="form-control" value={f.minQty} onChange={(e) => set({ minQty: e.target.value })} placeholder="খালি = অ্যালার্ট নেই" />
       </div>
 
       <div className="form-row-2">

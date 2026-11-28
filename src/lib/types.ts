@@ -39,6 +39,10 @@ export interface ItemRec extends BaseRec {
   notes: string;
   imagePath: string; // URL (ImgBB / local /shop_uploads/..) অথবা 'pending-img:<imageId>'
   createdAt: string;
+  // ---- ফেজ ২ (ঐচ্ছিক — পুরনো রেকর্ডে না-থাকা স্বাভাবিক) ----
+  barcode?: string; // স্ক্যান-কোড (Phase 6-এ ব্যবহার; এখন সংরক্ষণ + ইউনিক-চেক)
+  sku?: string;
+  minQty?: number; // এই আইটেমের ডিফল্ট ন্যূনতম স্টক (বেস ইউনিটে) — নতুন StockLevel-এ বসে
 }
 
 export interface CustomerRec extends BaseRec {
@@ -125,32 +129,7 @@ export interface ExchangeItem {
   total: number;
 }
 
-/** সার্ভার sync রেসপন্স */
-export interface SyncPayload {
-  categories: CategoryRec[];
-  items: ItemRec[];
-  customers: CustomerRec[];
-  dues: DueRec[];
-  returns: ReturnRec[];
-  users: UserRec[];
-}
-
-/** ক্লায়েন্ট → সার্ভার push বডি */
-export interface SyncPushBody {
-  deviceId: string;
-  changes: SyncPayload & { auditLogs: AuditRec[] };
-}
-
-/** সার্ভার /api/sync রেসপন্স (v2) */
-export interface SyncResponse {
-  ok: boolean;
-  serverTime?: number;
-  delta?: boolean;
-  applied?: Record<string, number>;
-  error?: string;
-  code?: string;
-  data?: SyncPayload;
-}
+// (সিঙ্ক-পেলোড টাইপগুলো নিচে ফেজ-২ অংশে সংজ্ঞায়িত — এক জায়গায়, ডুপ্লিকেট ছাড়া)
 
 // ---------- ফেজ ১: ইউজার / অডিট ----------
 
@@ -182,6 +161,160 @@ export interface AuditRec extends BaseRec {
   shopId: string | null;
   deviceId: string;
   at: number; // epoch ms
+}
+
+// ============================================================
+// ফেজ ২ — মাল্টি-শপ / ওয়্যারহাউস / স্টক
+// ============================================================
+
+export type LocationType = 'shop' | 'warehouse';
+
+/** দোকান (Shop) — কোড = ভবিষ্যৎ ইনভয়েস প্রিফিক্স (ফেজ ৩) */
+export interface ShopRec extends BaseRec {
+  code: string; // যেমন 'NPH' — ইউনিক রাখতে হবে (ক্লায়েন্ট-যাচাই)
+  name: string;
+  address: string;
+  phone: string;
+  isActive: boolean;
+  createdAt: string;
+}
+
+/** গুদাম (Warehouse) */
+export interface WarehouseRec extends BaseRec {
+  name: string;
+  address: string;
+  phone: string;
+  isActive: boolean;
+  createdAt: string;
+}
+
+/** স্টকের লোকেশন (দোকান বা গুদাম) — সর্বত্র এই জোড়া ব্যবহার হয় */
+export interface StockLocation {
+  type: LocationType;
+  id: string;
+}
+
+/** স্টক লেভেল — প্রতি আইটেম × লোকেশন। qty বেস-ইউনিটে (কয়েল/পাইপ/বক্স/পিস)।
+ *  ⚠️ qty ক্যাশ-মাত্র — আসল সত্য = স্টকমুভমেন্টের যোগফল (recompute চলে সিঙ্কের পরেও) */
+export interface StockLevelRec extends BaseRec {
+  /** কম্পোজিট আইডি: `${itemId}::${locationType}:${locationId}` */
+  id: string;
+  itemId: string;
+  locationType: LocationType;
+  locationId: string;
+  qty: number; // বেস-ইউনিটে বর্তমান স্টক (ঋণাত্মক = ওভারসোল্ড, গণনা দরকার)
+  minQty: number; // এই লোকেশনে ন্যূনতম স্টক (বেস ইউনিট)
+}
+
+export type MovementKind =
+  | 'purchase_in' | 'sale_out' | 'transfer_out' | 'transfer_in'
+  | 'return_in' | 'adjust_in' | 'adjust_out' | 'damage_out';
+
+/** স্টক মুভমেন্ট — append-only লেজার (একবার লিখলে আর বদলায় না) */
+export interface StockMovementRec extends BaseRec {
+  id: string;
+  itemId: string;
+  locationType: LocationType;
+  locationId: string;
+  kind: MovementKind;
+  qty: number; // যে ইউনিটে লেনদেন হয়েছে সেই পরিমাণ (ধনাত্মক)
+  unit: string; // যেমন 'গজ (খুচরা)'
+  baseQty: number; // বেস-ইউনিটে পরিমাণ (ধনাত্মক; দিক kind থেকে নির্ধারিত)
+  balanceAfter: number; // এই মুভমেন্টের পরে বেস-ইউনিট ব্যালেন্স (লেখার মুহূর্তে)
+  refType: string; // 'due' | 'return' | 'transfer' | 'adjust' | 'manual' | 'opening'
+  refId: string | null;
+  userId: string | null;
+  userName: string;
+  note: string;
+  at: number; // epoch ms
+}
+
+export type TransferStatus = 'requested' | 'approved' | 'in_transit' | 'received' | 'cancelled';
+
+/** ট্রান্সফারের আইটেম (JSON-এ রাখা হয়) */
+export interface TransferItem {
+  itemId: string;
+  name: string;
+  qty: number; // বেস ইউনিটে
+  baseUnit: string; // 'কয়েল' | 'পাইপ' | 'বক্স' | 'পিস'
+}
+
+/** স্টক ট্রান্সফার — রিকোয়েস্ট → অনুমোদন → চালান (transfer_out) → গ্রহণ (transfer_in) */
+export interface StockTransferRec extends BaseRec {
+  id: string;
+  fromType: LocationType;
+  fromId: string;
+  toType: LocationType;
+  toId: string;
+  status: TransferStatus;
+  items: string; // TransferItem[] JSON
+  chalanNo: string; // যেমন 'TRF-20261128-012'
+  note: string;
+  requestedById: string | null;
+  requestedByName: string;
+  approvedById: string | null;
+  approvedByName: string;
+  receivedById: string | null;
+  receivedByName: string;
+  createdAt: string;
+}
+
+export type AdjustStatus = 'pending' | 'approved' | 'rejected';
+
+/** মাল গণনা (স্টক কাউন্ট) — অনুরোধ → ম্যানেজার অনুমোদন → adjust মুভমেন্ট */
+export interface StockAdjustRec extends BaseRec {
+  id: string;
+  itemId: string;
+  itemName: string;
+  locationType: LocationType;
+  locationId: string;
+  countedQty: number; // গণনায় পাওয়া পরিমাণ (বেস ইউনিট)
+  systemQty: number; // অনুরোধের সময়ের সিস্টেম-স্টক
+  diffQty: number; // counted - system
+  note: string;
+  status: AdjustStatus;
+  requestedById: string | null;
+  requestedByName: string;
+  approvedById: string | null;
+  approvedByName: string;
+  createdAt: string;
+}
+
+/** সার্ভার sync রেসপন্স */
+export interface SyncPayload {
+  categories: CategoryRec[];
+  items: ItemRec[];
+  customers: CustomerRec[];
+  dues: DueRec[];
+  returns: ReturnRec[];
+  users: UserRec[];
+  // ফেজ ২
+  shops: ShopRec[];
+  warehouses: WarehouseRec[];
+  stockLevels: StockLevelRec[];
+  stockMovements: StockMovementRec[];
+  stockTransfers: StockTransferRec[];
+  stockAdjusts: StockAdjustRec[];
+}
+
+/** ক্লায়েন্ট → সার্ভার push বডি */
+export interface SyncPushBody {
+  deviceId: string;
+  changes: SyncPayload & { auditLogs: AuditRec[] };
+}
+
+/** সার্ভার /api/sync রেসপন্স (v2) */
+export interface SyncResponse {
+  ok: boolean;
+  serverTime?: number;
+  delta?: boolean;
+  applied?: Record<string, number>;
+  /** ফেজ ২: স্যানিটাইজারে বাদ-পড়া রো-সংখ্যা (স্কোপ/পারমিশন-ভুল) —
+   *  ক্লায়েন্ট সেই টেবিলের রো পেন্ডিং রাখে; অ্যাডমিন অ্যাসাইনমেন্ট ঠিক হলে যাবে */
+  rejected?: { movements: number; levels: number; transfers: number; adjusts: number; locations: number };
+  error?: string;
+  code?: string;
+  data?: SyncPayload;
 }
 
 // ---------- SEED (phpMyAdmin dump) ----------

@@ -35,6 +35,9 @@ export interface SessionUser {
   username: string;
   role: Role;
   pinHash: string;
+  // ফেজ ২ — স্টাফের নিজের লোকেশন (স্টক-স্কোপিং)
+  shopId?: string | null;
+  warehouseId?: string | null;
 }
 
 // ---------- ডিভাইস টোকেন ----------
@@ -55,12 +58,14 @@ export function getDeviceToken(): string {
 }
 
 export function deviceName(): string {
+  // ⚠️ HTTP-হেডারে অ-ASCII (বাংলা) মান Chrome-এ fetch-ই ভেঙে দেয় —
+  // হেডারে সবসময় ASCII; বাংলা লেবেল দরকার হলে UI-তে আলাদা দেখানো যায়।
   try {
     const ua = navigator.userAgent || '';
-    if (/android/i.test(ua)) return 'Android ডিভাইস';
-    if (/iphone|ipad/i.test(ua)) return 'iOS ডিভাইস';
-    return 'ওয়েব ব্রাউজার';
-  } catch { return 'অজানা'; }
+    if (/android/i.test(ua)) return 'Android Device';
+    if (/iphone|ipad/i.test(ua)) return 'iOS Device';
+    return 'Web Browser';
+  } catch { return 'Unknown'; }
 }
 
 /** সব API কলে যাওয়া অথ-হেডার (ডিভাইস + লগইন-কৃত হলে ইউজার) */
@@ -197,12 +202,13 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       });
       const j = (await res.json()) as {
         ok?: boolean; error?: string;
-        user?: { id: string; name: string; username: string; role: Role; userToken: string; pinHash: string };
+        user?: { id: string; name: string; username: string; role: Role; userToken: string; pinHash: string; shopId?: string | null; warehouseId?: string | null };
       };
       if (res.ok && j.ok && j.user) {
         const s: SessionUser = {
           userId: j.user.id, userToken: j.user.userToken, name: j.user.name,
           username: j.user.username, role: j.user.role, pinHash: j.user.pinHash || '',
+          shopId: j.user.shopId ?? null, warehouseId: j.user.warehouseId ?? null,
         };
         saveSession(s); setLocked(false);
         set({ user: s, phase: 'ready', serverUsersExist: true });
@@ -233,6 +239,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       const s: SessionUser = {
         userId: u.id, userToken: u.userToken, name: u.name,
         username: u.username, role: u.role, pinHash: u.pinHash || '',
+        shopId: u.shopId ?? null, warehouseId: u.warehouseId ?? null,
       };
       saveSession(s); setLocked(false);
       set({ user: s, phase: 'ready' });
@@ -253,7 +260,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       });
       const j = (await res.json()) as {
         ok?: boolean; error?: string;
-        user?: { id: string; name: string; username: string; role: Role; userToken: string; pinHash: string; phone: string };
+        user?: { id: string; name: string; username: string; role: Role; userToken: string; pinHash: string; phone: string; shopId?: string | null; warehouseId?: string | null };
       };
       if (!res.ok || !j.ok || !j.user) return { ok: false, error: j.error || 'সেটআপ ব্যর্থ' };
 
@@ -261,6 +268,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       const s: SessionUser = {
         userId: u.id, userToken: u.userToken, name: u.name,
         username: u.username, role: u.role, pinHash: u.pinHash || '',
+        shopId: u.shopId ?? null, warehouseId: u.warehouseId ?? null,
       };
       saveSession(s); setLocked(false);
       set({ user: s, phase: 'ready', serverUsersExist: true });

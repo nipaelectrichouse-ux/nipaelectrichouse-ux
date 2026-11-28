@@ -12,7 +12,10 @@ import { useActionsStore } from '@/lib/actionsStore';
 import { buildCatMap, getFullPath } from '@/lib/categoryUtils';
 import { genId, fmtDateSafe } from '@/lib/format';
 import { audit } from '@/lib/authClient';
-import type { CustomerRec, ExchangeItem } from '@/lib/types';
+import { applyMovement } from '@/lib/stock';
+import { useStockStore } from '@/lib/stockStore';
+import { useItems } from '@/hooks/useAppData';
+import type { CustomerRec, ExchangeItem, ItemRec } from '@/lib/types';
 
 export default function ReturnModal() {
   const { openModal, setOpenModal, showToast } = useUIStore();
@@ -21,6 +24,8 @@ export default function ReturnModal() {
   const dues = useDues();
   const returns = useReturns();
   const categories = useCategories();
+  const items = useItems();
+  const activeLoc = useStockStore((s) => s.active);
   const catMap = useMemo(() => buildCatMap(categories), [categories]);
 
   const actions = useActionsStore();
@@ -144,6 +149,34 @@ export default function ReturnModal() {
     }
     await audit('create', 'Return', rec.id, { after: { customerName: custName, returnedTotal: rec.returnedTotal, exchangedTotal: rec.exchangedTotal, netBalance: rec.netBalance } });
 
+    // ---------- ফেজ ২: রিটার্ন-স্টক — ভালো ফেরত স্টকে ঢোকে (return_in), বদলের মাল যায় (sale_out) ----------
+    // নষ্ট/ওয়ারেন্টি ফেরত বিক্রয়-স্টকে ঢোকে না (নোট-সহ লেজারে রেকর্ড থাকে)
+    const loc = activeLoc ?? { type: 'shop' as const, id: 'shop_main' };
+    const findItem = (it: ExchangeItem): ItemRec | undefined =>
+      it.itemId ? items.find(x => x.id === it.itemId) : undefined;
+    if (condition === 'good') {
+      for (const it of returnItems) {
+        const item = findItem(it);
+        if (!item) continue;
+        await applyMovement({
+          item, loc, kind: 'return_in',
+          qty: it.qty, unit: it.unit,
+          refType: 'return', refId: rec.id,
+          note: 'ভালো ফেরত (বিক্রয়যোগ্য)',
+        });
+      }
+    }
+    for (const it of exchangeItems) {
+      const item = findItem(it);
+      if (!item) continue;
+      await applyMovement({
+        item, loc, kind: 'sale_out',
+        qty: it.qty, unit: it.unit,
+        refType: 'return', refId: rec.id,
+        note: 'বদলে নেওয়া মাল',
+      });
+    }
+
     actions.resetExchangeLists();
     setSettled(''); setRetNotes(''); setPickedCustId(null);
     showToast('রিটার্ন / এক্সচেঞ্জ হিসাব সেভ হয়েছে!');
@@ -151,11 +184,12 @@ export default function ReturnModal() {
 
   async function deleteReturn(id: string) {
     if (!confirm('রিটার্ন রেকর্ড ডিলিট করতে চান?')) return;
-    const r = returns.find(x => x.id === id);
-    if (!r) return;
-    const rec = dirty({ ...r, deleted: 1 });
+    const cur = await db.returns.get(id);
+    if (!cur) return;
+    // নোট: লেজার append-only — এই রিটার্নের স্টক-মুভমেন্ট থেকেই যায় (রিভার্স লাগলে ম্যানুয়াল গণনা/সমন্বয়ে করুন)
+    const rec = dirty({ ...cur, deleted: 1 });
     await db.returns.put(rec);
-    await audit('delete', 'Return', rec.id, { before: { customerName: r.customerName, returnedTotal: r.returnedTotal } });
+    await audit('delete', 'Return', rec.id, { before: { customerName: cur.customerName, returnedTotal: cur.returnedTotal } });
     showToast('রিটার্ন রেকর্ড মুছে ফেলা হয়েছে।');
   }
 

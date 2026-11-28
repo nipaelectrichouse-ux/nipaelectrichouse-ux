@@ -16,6 +16,7 @@ import { ROLES, ROLE_LABELS, type Role } from '@/lib/permissions';
 import { fmtDateSafe, genId } from '@/lib/format';
 import { useLiveQuery } from 'dexie-react-hooks';
 import bcrypt from 'bcryptjs';
+import { useShops, useWarehouses } from '@/hooks/useAppData';
 import type { UserRec } from '@/lib/types';
 
 function newToken(): string {
@@ -30,6 +31,9 @@ export default function UsersModal() {
   const permitted = useCan('users.manage');
 
   const users = useLiveQuery(() => db.users.filter(u => !u.deleted).toArray(), [], []) ?? [];
+  // ফেজ ২ — লোকেশন-অ্যাসাইনমেন্টের জন্য শপ/গুদাম লিস্ট
+  const shops = useShops();
+  const warehouses = useWarehouses();
 
   // নতুন-ইউজার ফর্ম
   const [name, setName] = useState('');
@@ -38,6 +42,8 @@ export default function UsersModal() {
   const [password, setPassword] = useState('');
   const [pin, setPin] = useState('');
   const [role, setRole] = useState<Role>('staff_sales');
+  const [shopId, setShopId] = useState('');
+  const [warehouseId, setWarehouseId] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -69,17 +75,31 @@ export default function UsersModal() {
         pinHash: pin ? await bcrypt.hash(pin, 8) : '',
         role,
         userToken: newToken(),
-        shopId: null, warehouseId: null,
+        // ফেজ ২: staff_warehouse-এর লোকেশন = warehouseId-তে; shopId খালি রাখতে হবে —
+        // (দুইটাতেই একই id বসালে stockStore ভুল করে shop: হিসেবে ধরে নিত!)
+        shopId: role === 'staff_warehouse' ? null : (shopId || null),
+        warehouseId: role === 'staff_warehouse' ? (warehouseId || null) : null,
         isActive: true,
         lastLoginAt: null,
         createdAt: new Date().toISOString(),
         synced: 0, updatedAt: Date.now(), deleted: 0,
       } as UserRec);
       await db.users.put(rec);
-      await audit('create', 'User', rec.id, { after: { name: rec.name, username: rec.username, role: rec.role } });
+      await audit('create', 'User', rec.id, { after: { name: rec.name, username: rec.username, role: rec.role, shopId: rec.shopId, warehouseId: rec.warehouseId } });
       showToast(`✓ নতুন ইউজার: ${rec.name} (${rec.role})`);
-      setName(''); setUsername(''); setPhone(''); setPassword(''); setPin(''); setRole('staff_sales');
+      setName(''); setUsername(''); setPhone(''); setPassword(''); setPin(''); setRole('staff_sales'); setShopId(''); setWarehouseId('');
     } finally { setBusy(false); }
+  }
+
+  /** ফেজ ২ — ইউজারের লোকেশন-অ্যাসাইনমেন্ট বদল (মালিক)।
+ *  ⚠️ রি-রিড + শুধু-প্যাচ: রেন্ডারের পুরনো স্ন্যাপশট পুট করলে সার্ভারের নতুন
+ *  পাসওয়ার্ড-হ্যাশ/টোকেন পুরনো মানে ওভাররাইট হতো পারত (LWW-ক্লোবার)। */
+  async function assignLocation(u: UserRec, patch: { shopId?: string | null; warehouseId?: string | null }) {
+    const cur = await db.users.get(u.id);
+    if (!cur || cur.deleted) { showToast('ইউজার পাওয়া যায়নি', 'error'); return; }
+    await db.users.put(dirty({ ...cur, ...patch }));
+    await audit('update', 'User', u.id, { before: { shopId: cur.shopId, warehouseId: cur.warehouseId }, after: patch });
+    showToast(`✓ ${u.name}-এর লোকেশন সেট হয়েছে — পরের লগইনে কার্যকর`);
   }
 
   async function toggleActive(u: UserRec) {
@@ -87,9 +107,11 @@ export default function UsersModal() {
       showToast('নিজের অ্যাকাউন্ট নিষ্ক্রিয় করা যায় না!', 'error');
       return;
     }
-    const rec = dirty({ ...u, isActive: !u.isActive });
+    const cur = await db.users.get(u.id);
+    if (!cur || cur.deleted) return;
+    const rec = dirty({ ...cur, isActive: !cur.isActive });
     await db.users.put(rec);
-    await audit('update', 'User', u.id, { before: { isActive: u.isActive }, after: { isActive: rec.isActive } });
+    await audit('update', 'User', u.id, { before: { isActive: cur.isActive }, after: { isActive: rec.isActive } });
     showToast(rec.isActive ? `${u.name} সক্রিয় করা হলো` : `${u.name} নিষ্ক্রিয় করা হলো — আর লগইন পারবে না`);
   }
 
@@ -97,7 +119,9 @@ export default function UsersModal() {
     e.preventDefault();
     if (!resetFor || !newPass) return;
     if (newPass.length < 4) { showToast('পাসওয়ার্ড কমপক্ষে ৪ অক্ষর', 'error'); return; }
-    const rec = dirty({ ...resetFor, passwordHash: await bcrypt.hash(newPass, 10) });
+    const cur = await db.users.get(resetFor.id);
+    if (!cur || cur.deleted) { setResetFor(null); return; }
+    const rec = dirty({ ...cur, passwordHash: await bcrypt.hash(newPass, 10) });
     await db.users.put(rec);
     await audit('update', 'User', resetFor.id, { after: { passwordReset: true } });
     showToast(`✓ ${resetFor.name}-এর পাসওয়ার্ড রিসেট হয়েছে`);
@@ -110,7 +134,9 @@ export default function UsersModal() {
       return;
     }
     if (!confirm(`${u.name} (${u.username}) — ডিলিট করতে চান? হিস্ট্রি থাকবে, লগইন বন্ধ হবে।`)) return;
-    const rec = dirty({ ...u, deleted: 1, isActive: false });
+    const cur = await db.users.get(u.id);
+    if (!cur) return;
+    const rec = dirty({ ...cur, deleted: 1, isActive: false });
     await db.users.put(rec);
     await audit('delete', 'User', u.id, { before: { name: u.name, role: u.role } });
     showToast('ইউজার মুছে ফেলা হয়েছে (সফট-ডিলিট)');
@@ -140,6 +166,18 @@ export default function UsersModal() {
               <input className="form-control" type="password" placeholder="পাসওয়ার্ড (৪+ অক্ষর)" value={password} onChange={(e) => { setPassword(e.target.value); setErr(''); }} aria-label="পাসওয়ার্ড" autoComplete="new-password" />
               <input className="form-control" type="password" placeholder="দ্রুত আনলক পিন (৪-৬ সংখ্যা, ঐচ্ছিক)" value={pin} onChange={(e) => { setPin(e.target.value.replace(/\D/g, '').slice(0, 6)); setErr(''); }} aria-label="পিন" inputMode="numeric" />
             </div>
+            {/* ফেজ ২ — লোকেশন-অ্যাসাইনমেন্ট */}
+            <div className="form-row-2" style={{ marginTop: 6 }}>
+              <select className="form-control" value={shopId} onChange={(e) => { setShopId(e.target.value); if (e.target.value) setWarehouseId(''); }} aria-label="দোকান">
+                <option value="">🏪 দোকান: সব/অ্যাডমিন-লেভেল</option>
+                {shops.map(s => <option key={s.id} value={s.id}>🏪 {s.name}</option>)}
+              </select>
+              <select className="form-control" value={warehouseId} onChange={(e) => { setWarehouseId(e.target.value); if (e.target.value) setShopId(''); }} aria-label="গুদাম">
+                <option value="">🏭 গুদাম: নেই</option>
+                {warehouses.map(w => <option key={w.id} value={w.id}>🏭 {w.name}</option>)}
+              </select>
+            </div>
+            <div style={{ fontSize: 10.5, color: '#64748b', marginTop: 2 }}>স্টাফকে দোকান বা গুদাম দিন — সে শুধু নিজের লোকেশনের স্টক-ডাটা পাঠাতে পারবে।</div>
             <button type="submit" className="btn-submit" style={{ marginTop: 8 }} disabled={busy}>{busy ? 'তৈরি হচ্ছে (হ্যাশ)...' : '✓ ইউজার তৈরি করুন'}</button>
             <div style={{ fontSize: 10.5, color: '#64748b', marginTop: 4 }}>নতুন ইউজার প্রথম লগইনে নিজের ডিভাইসে অনলাইন লগইন করবে — এরপর অফলাইনেও ঢুকতে পারবে।</div>
           </form>
@@ -172,7 +210,27 @@ export default function UsersModal() {
                         {u.lastLoginAt ? <> · শেষ লগইন: {fmtDateSafe(u.lastLoginAt)}</> : <> · এখনো লগইন করেনি</>}
                       </div>
                     </div>
-                    <div style={{ display: 'flex', gap: 5, flexShrink: 0 }}>
+                    <div style={{ display: 'flex', gap: 5, flexShrink: 0, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                      <select
+                        aria-label="দোকান"
+                        value={u.shopId || ''}
+                        onChange={(e) => void assignLocation(u, { shopId: e.target.value || null, warehouseId: e.target.value ? null : u.warehouseId })}
+                        style={{ fontSize: 10.5, borderRadius: 6, padding: '3px 6px', border: '1px solid #cbd5e1', background: '#f8fafc' }}
+                        title="এই ইউজারের দোকান"
+                      >
+                        <option value="">🏪 সব</option>
+                        {shops.map(s => <option key={s.id} value={s.id}>🏪 {s.name}</option>)}
+                      </select>
+                      <select
+                        aria-label="গুদাম"
+                        value={u.warehouseId || ''}
+                        onChange={(e) => void assignLocation(u, { warehouseId: e.target.value || null, shopId: e.target.value ? null : u.shopId })}
+                        style={{ fontSize: 10.5, borderRadius: 6, padding: '3px 6px', border: '1px solid #cbd5e1', background: '#f8fafc' }}
+                        title="এই ইউজারের গুদাম"
+                      >
+                        <option value="">🏭 নেই</option>
+                        {warehouses.map(w => <option key={w.id} value={w.id}>🏭 {w.name}</option>)}
+                      </select>
                       <button type="button" className="btn-mini" title={u.isActive ? 'নিষ্ক্রিয় করুন' : 'সক্রিয় করুন'} onClick={() => void toggleActive(u)}>{u.isActive ? '⏸️' : '▶️'}</button>
                       <button type="button" className="btn-mini" title="পাসওয়ার্ড রিসেট" onClick={() => { setResetFor(u); setNewPass(''); }}>🔑</button>
                       <button type="button" className="btn-mini" title="ডিলিট" onClick={() => void removeUser(u)}>🗑️</button>

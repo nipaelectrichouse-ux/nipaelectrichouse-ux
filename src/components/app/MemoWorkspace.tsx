@@ -12,6 +12,9 @@ import { buildCatMap, getFullPath } from '@/lib/categoryUtils';
 import { buildMemoPrintHtml, triggerPrintHtml } from '@/lib/print';
 import { genId, money, todayStr } from '@/lib/format';
 import { audit } from '@/lib/authClient';
+import { applyMovement } from '@/lib/stock';
+import { useStockStore } from '@/lib/stockStore';
+import { baseUnitLabel } from '@/lib/stockMath';
 import type { ItemRec } from '@/lib/types';
 
 export default function MemoWorkspace() {
@@ -20,6 +23,7 @@ export default function MemoWorkspace() {
   const items = useItems();
   const customers = useCustomers();
   const categories = useCategories();
+  const activeLoc = useStockStore((s) => s.active);
   const catMap = useMemo(() => buildCatMap(categories), [categories]);
 
   const [quickQuery, setQuickQuery] = useState('');
@@ -152,8 +156,38 @@ export default function MemoWorkspace() {
     await db.dues.put(rec);
     await audit('create', 'Due', rec.id, { after: { customerName: cname, totalAmount: rec.totalAmount, dueAmount: rec.dueAmount } });
 
+    // ---------- ফেজ ২: মেমো-সেভ → স্টক থেকে মাল বাদ (sale_out) ----------
+    // অ্যাকটিভ লোকেশন (স্টাফের দোকান/মালিকের বাছাই) থেকে কাটে — unitCapacity রূপান্তরসহ
+    const loc = activeLoc ?? { type: 'shop' as const, id: 'shop_main' };
+    const lowWarn: string[] = [];
+    for (const m of d.items) {
+      if (!m.itemId) continue; // পুরনো/ম্যানুয়াল মেমো-লাইন (আইটেম-আইডি নেই) — স্টক-কাট অসম্ভব
+      const item = items.find(x => x.id === m.itemId);
+      if (!item) continue;
+      const { balanceAfter } = await applyMovement({
+        item, loc, kind: 'sale_out',
+        qty: m.qty, unit: m.unit,
+        refType: 'due', refId: rec.id,
+        note: `মেমো #${rec.id.slice(0, 8)}`,
+      });
+      // কম-স্টক হলে অটো-অর্ডারলিস্টে বসাও + সতর্কতা জমাও (রি-রিড — রেন্ডার-স্ন্যাপশট পুট নয়)
+      const lvlId = `${item.id}::${loc.type}:${loc.id}`;
+      const lvl = (await db.stockLevels.get(lvlId));
+      const minQty = lvl?.minQty ?? 0;
+      if (minQty > 0 && balanceAfter <= minQty) {
+        lowWarn.push(`${item.nameBn} (${balanceAfter} ${baseUnitLabel(item.itemSystem)})`);
+        const cur = await db.items.get(item.id);
+        if (cur && !cur.deleted && !cur.isShortage) {
+          await db.items.put(dirty({ ...cur, isShortage: true }));
+        }
+      }
+    }
+
     actions.removeActiveDraftAfterSave();
     showToast(`মেমো সেভ হয়েছে! (Customer ID #${customerId || '—'})`);
+    if (lowWarn.length > 0) {
+      showToast(`⚠️ কম স্টক: ${lowWarn.slice(0, 3).join(', ')}${lowWarn.length > 3 ? ` +${lowWarn.length - 3}` : ''} — অর্ডার লিস্টে যোগ হলো`, 'error');
+    }
   }
 
   function clearDraft() {

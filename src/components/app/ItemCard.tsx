@@ -11,6 +11,9 @@ import { useActionsStore } from '@/lib/actionsStore';
 import { audit, useCan } from '@/lib/authClient';
 import { getPendingImageUrl } from '@/lib/imageStore';
 import { fmtDateShort, money } from '@/lib/format';
+import { useStockLevels } from '@/hooks/useAppData';
+import { useStockStore } from '@/lib/stockStore';
+import { levelKey, isLowStock, baseUnitLabel } from '@/lib/stockMath';
 import type { ItemRec } from '@/lib/types';
 
 const SYS_LABELS: Record<string, { bn: string; en: string }> = {
@@ -29,8 +32,18 @@ export default function ItemCard({ item, map }: { item: ItemRec; map: CatMap }) 
   const canEdit = canEditPrice || canEditMaster;
   const canCreate = useCan('masterdata.create');
   const canDelete = useCan('masterdata.delete');
+  const canStock = useCan('stock.view');
   const [qty, setQty] = useState('');
   const [unitIdx, setUnitIdx] = useState(0);
+
+  // ফেজ ২ — অ্যাকটিভ লোকেশনে এই আইটেমের স্টক-চিপ
+  const levels = useStockLevels();
+  const activeLoc = useStockStore((s) => s.active);
+  const myLevel = activeLoc
+    ? levels.find(l => l.id === levelKey(item.id, activeLoc) && !l.deleted)
+    : undefined;
+  const stockQty = myLevel ? myLevel.qty : null;
+  const lowStock = myLevel ? isLowStock(myLevel.qty, myLevel.minQty) : false;
 
   const rates = useMemo(
     () => computeRates(item.itemSystem, item.wholesaleRate, item.retailMargin, item.unitCapacity, item.capacityUnit),
@@ -59,28 +72,34 @@ export default function ItemCard({ item, map }: { item: ItemRec; map: CatMap }) 
   const searchBlob = `${item.nameBn} ${item.nameEn} ${catPath} ${getFullPath(item.categoryId || '', map, lang === 'bn' ? 'en' : 'bn')} ${item.brand} ${item.rackLocation} ${item.notes}`.toLowerCase();
 
   async function toggleShortage() {
-    const rec = dirty({ ...item, isShortage: !item.isShortage });
+    const cur = await db.items.get(item.id);
+    if (!cur || cur.deleted) return;
+    const rec = dirty({ ...cur, isShortage: !cur.isShortage });
     await db.items.put(rec);
-    await audit('adjust', 'Item', item.id, { before: { isShortage: item.isShortage }, after: { isShortage: rec.isShortage } });
+    await audit('adjust', 'Item', item.id, { before: { isShortage: cur.isShortage }, after: { isShortage: rec.isShortage } });
     showToast(rec.isShortage ? `🛒 অর্ডার লিস্টে যুক্ত: ${item.nameBn}` : `অর্ডার লিস্ট থেকে বাদ: ${item.nameBn}`);
   }
 
   async function cloneItem() {
-    const copy = dirty({ ...item, id: 'x' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7) });
-    copy.nameBn = item.nameBn + ' (কপি)';
-    copy.nameEn = item.nameEn + ' (Copy)';
+    const cur = await db.items.get(item.id);
+    if (!cur || cur.deleted) return;
+    const copy = dirty({ ...cur, id: 'x' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7) });
+    copy.nameBn = cur.nameBn + ' (কপি)';
+    copy.nameEn = cur.nameEn + ' (Copy)';
     copy.createdAt = new Date().toISOString();
     copy.isShortage = false;
     await db.items.put(copy);
-    await audit('create', 'Item', copy.id, { after: { nameBn: copy.nameBn, from: item.id } });
+    await audit('create', 'Item', copy.id, { after: { nameBn: copy.nameBn, from: cur.id } });
     showToast('আইটেম ক্লোন করা হয়েছে!');
   }
 
   async function deleteItem() {
     if (!confirm('ডিলিট করতে চান?')) return;
-    const rec = dirty({ ...item, deleted: 1 });
+    const cur = await db.items.get(item.id);
+    if (!cur) return;
+    const rec = dirty({ ...cur, deleted: 1 });
     await db.items.put(rec);
-    await audit('delete', 'Item', item.id, { before: { nameBn: item.nameBn, nameEn: item.nameEn } });
+    await audit('delete', 'Item', item.id, { before: { nameBn: cur.nameBn, nameEn: cur.nameEn } });
     showToast('আইটেম মুছে ফেলা হয়েছে / Item deleted.');
   }
 
@@ -162,6 +181,22 @@ export default function ItemCard({ item, map }: { item: ItemRec; map: CatMap }) 
           </div>
 
           {catPath && <div className="cat-breadcrumb">📁 {catPath}</div>}
+
+          {/* ফেজ ২ — অ্যাকটিভ লোকেশনের স্টক-চিপ (স্টক দেখার অনুমতি থাকলে) */}
+          {canStock && activeLoc && stockQty !== null && (
+            <span
+              style={{
+                display: 'inline-block', marginTop: 3, borderRadius: 6, padding: '2px 7px', fontSize: 10.5, fontWeight: 700,
+                background: lowStock ? '#fef2f2' : '#f0fdf4',
+                color: lowStock ? '#b91c1c' : '#166534',
+                border: `1px solid ${lowStock ? '#fecdd3' : '#bbf7d0'}`,
+              }}
+              title={lowStock ? `ন্যূনতম স্টক ${myLevel?.minQty} — অর্ডার দিন` : 'বর্তমান স্টক'}
+            >
+              📦 {Math.round(stockQty * 100) / 100} {baseUnitLabel(item.itemSystem)}
+              {lowStock ? ' ⚠️ কম' : ''}
+            </span>
+          )}
 
           <div className="item-meta">
             {item.brand && <span>🏷️ {item.brand}</span>}

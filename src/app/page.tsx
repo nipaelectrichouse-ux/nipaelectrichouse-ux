@@ -23,12 +23,14 @@ import { ensureSeeded } from '@/lib/dexie/bootstrap';
 import { startSyncEngine } from '@/lib/dexie/sync';
 import { useUIStore } from '@/lib/uiStore';
 import { useActionsStore } from '@/lib/actionsStore';
-import { useItems, useCategories, useCustomers, useDues, useReturns } from '@/hooks/useAppData';
+import { useItems, useCategories, useCustomers, useDues, useReturns, useShops, useWarehouses } from '@/hooks/useAppData';
 import { buildCatMap, getAllDescendantIds } from '@/lib/categoryUtils';
 import { loadMemoOpen, saveMemoOpen, saveUIState } from '@/lib/localStore';
 import { useAuthStore } from '@/lib/authClient';
+import { useStockStore } from '@/lib/stockStore';
 import AuditModal from '@/components/app/AuditModal';
 import UsersModal from '@/components/app/UsersModal';
+import StockModal from '@/components/app/StockModal';
 
 export default function Page() {
   const mounted = useSyncExternalStore(
@@ -43,6 +45,8 @@ export default function Page() {
   const customers = useCustomers();
   const dues = useDues();
   const returns = useReturns();
+  const shops = useShops();
+  const warehouses = useWarehouses();
 
   const {
     activeCategoryId, searchQuery, shortageOnly, privacy, memoOpen,
@@ -76,6 +80,18 @@ export default function Page() {
   }, [mounted, privacy, memoOpen, exchangePickMode, activeCategoryId, searchQuery, shortageOnly]);
 
   const map = useMemo(() => buildCatMap(categories), [categories]);
+
+  // ---------- ফেজ ২: অ্যাকটিভ লোকেশন রিজলভ (লগইন/শপ-লিস্ট বদলালে) ----------
+  useEffect(() => {
+    if (auth.phase !== 'ready') return;
+    useStockStore.getState().resolve(
+      auth.user
+        ? { shopId: auth.user.shopId ?? null, warehouseId: auth.user.warehouseId ?? null, role: auth.user.role }
+        : null,
+      shops.filter(s => !s.deleted).map(s => s.id),
+      warehouses.filter(w => !w.deleted).map(w => w.id),
+    );
+  }, [auth.phase, auth.user?.shopId, auth.user?.warehouseId, auth.user?.role, shops, warehouses]);
 
   // ---------- আইটেম ফিল্টারিং (PHP filterItems-এর পোর্ট) ----------
   const allowedCatIds = useMemo(() => {
@@ -172,6 +188,7 @@ export default function Page() {
       <OrderListModal />
       <AuditModal />
       <UsersModal />
+      <StockModal />
 
       {/* ইউনিভার্সাল প্রিন্ট এরিয়া */}
       <div id="universalPrintArea" />

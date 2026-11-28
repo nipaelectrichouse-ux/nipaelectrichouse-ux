@@ -10,36 +10,43 @@
 import { useMemo, useState } from 'react';
 import Modal from './Modal';
 import { db, dirty } from '@/lib/dexie/db';
-import { useItems, useCategories } from '@/hooks/useAppData';
+import { useItems, useCategories, useStockLevels } from '@/hooks/useAppData';
 import { useUIStore } from '@/lib/uiStore';
 import { buildCatMap, getFullPath } from '@/lib/categoryUtils';
 import { computeRates, unitOptions } from '@/lib/rateMath';
 import { todayStr } from '@/lib/format';
+import { useStockStore } from '@/lib/stockStore';
+import { itemLowAt } from '@/lib/stock';
 import type { ItemRec } from '@/lib/types';
 
 export default function OrderListModal() {
   const { openModal, setOpenModal, showToast, lang } = useUIStore();
   const items = useItems();
   const categories = useCategories();
+  const levels = useStockLevels();
+  const activeLoc = useStockStore((s) => s.active);
   const map = useMemo(() => buildCatMap(categories), [categories]);
   const open = openModal === 'order';
   const [q, setQ] = useState('');
 
-  // অর্ডার লিস্ট = ঘাটতি চিহ্নিত (isShortage) আইটেম
+  // অর্ডার লিস্ট = ঘাটতি-চিহ্নিত (isShortage) + স্টক-ভিত্তিক কম-পড়া আইটেম (ফেজ ২ অটো-এন্ট্রি)
   const orderItems = useMemo(
-    () => items.filter(i => i.isShortage).sort((a, b) => (a.nameBn || '').localeCompare(b.nameBn || '')),
-    [items]
+    () => items
+      .filter(i => i.isShortage || (activeLoc && itemLowAt(levels, i.id, activeLoc)))
+      .sort((a, b) => (a.nameBn || '').localeCompare(b.nameBn || '')),
+    [items, levels, activeLoc]
   );
 
   // দ্রুত যোগের জন্য সার্চ রেজাল্ট (যারা লিস্টে নেই)
+  const orderItemIds = useMemo(() => new Set(orderItems.map(i => i.id)), [orderItems]);
   const matches = useMemo(() => {
     const query = q.toLowerCase().trim();
     if (!query) return [];
     return items
-      .filter(i => !i.isShortage)
+      .filter(i => !orderItemIds.has(i.id))
       .filter(i => `${i.nameBn} ${i.nameEn} ${i.brand}`.toLowerCase().includes(query))
       .slice(0, 8);
-  }, [q, items]);
+  }, [q, items, orderItemIds]);
 
   // আনুমানিক খরচ (খুচরা রেটে, পিস/বেস ইউনিটে)
   const est = useMemo(() => {
@@ -53,9 +60,10 @@ export default function OrderListModal() {
   }, [orderItems]);
 
   async function toggleOrder(it: ItemRec) {
-    const rec = dirty({ ...it, isShortage: !it.isShortage });
-    await db.items.put(rec);
-    showToast(rec.isShortage ? `🛒 অর্ডার লিস্টে যুক্ত: ${it.nameBn}` : `অর্ডার লিস্ট থেকে বাদ: ${it.nameBn}`);
+    const cur = await db.items.get(it.id);
+    if (!cur || cur.deleted) return;
+    await db.items.put(dirty({ ...cur, isShortage: !cur.isShortage }));
+    showToast(cur.isShortage ? `অর্ডার লিস্ট থেকে বাদ: ${it.nameBn}` : `🛒 অর্ডার লিস্টে যুক্ত: ${it.nameBn}`);
   }
 
   async function clearAll() {
@@ -63,7 +71,10 @@ export default function OrderListModal() {
     if (!confirm(`অর্ডার লিস্টের ${orderItems.length} টি আইটেম সব সরাতে চান?`)) return;
     await db.transaction('rw', db.items, async () => {
       for (const it of orderItems) {
-        await db.items.put(dirty({ ...it, isShortage: false }));
+        const cur = await db.items.get(it.id);
+        if (cur && cur.isShortage) {
+          await db.items.put(dirty({ ...cur, isShortage: false }));
+        }
       }
     });
     showToast('অর্ডার লিস্ট খালি করা হয়েছে');
@@ -144,7 +155,11 @@ export default function OrderListModal() {
                     ) : (
                       <span style={{ fontSize: 11, fontWeight: 700, color: '#dc2626' }}>রেট সেট নেই</span>
                     )}
-                    <button type="button" className="btn-mini" title="অর্ডার থেকে বাদ" onClick={() => toggleOrder(it)}>✕</button>
+                    {it.isShortage ? (
+                      <button type="button" className="btn-mini" title="অর্ডার থেকে বাদ" onClick={() => toggleOrder(it)}>✕</button>
+                    ) : (
+                      <span style={{ fontSize: 10.5, fontWeight: 700, color: '#b45309', background: '#fef3c7', borderRadius: 20, padding: '2px 8px' }} title="স্টক কম থাকায় অটো-যোগ">🔋 স্টক কম</span>
+                    )}
                   </div>
                 </div>
               </div>

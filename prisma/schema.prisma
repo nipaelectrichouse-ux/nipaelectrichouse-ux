@@ -44,6 +44,10 @@ model Item {
   isShortage       Boolean   @default(false)
   notes            String    @default("")
   imagePath        String    @default("") // ImgBB hosted URL / local path
+  // ফেজ ২ (অটো-মাইগ্রেশনের মাধ্যমে যোগ হয়)
+  barcode          String? // স্ক্যান-কোড (ফেজ ৬-এ ব্যবহার)
+  sku              String?
+  minQty           Float? // ডিফল্ট ন্যূনতম স্টক (বেস ইউনিটে)
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
   deletedAt        DateTime?
@@ -171,4 +175,129 @@ model AuditLog {
   @@index([at])
   @@index([userId])
   @@index([entity])
+}
+
+// ============================================================
+// ফেজ ২ — মাল্টি-শপ / ওয়্যারহাউস / স্টক
+// (v3 অটো-মাইগ্রেশনে CREATE TABLE IF NOT EXISTS দিয়ে তৈরি হয়)
+// ============================================================
+
+// ---------- দোকান ----------
+model Shop {
+  id        String    @id
+  code      String    @default("") // ইনভয়েস প্রিফিক্স (ফেজ ৩)
+  name      String
+  address   String    @default("")
+  phone     String    @default("")
+  isActive  Boolean   @default(true)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([isActive])
+}
+
+// ---------- গুদাম ----------
+model Warehouse {
+  id        String    @id
+  name      String
+  address   String    @default("")
+  phone     String    @default("")
+  isActive  Boolean   @default(true)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([isActive])
+}
+
+// ---------- স্টক লেভেল (আইটেম × লোকেশন) — qty ক্যাশ, সত্য = মুভমেন্ট-যোগফল ----------
+model StockLevel {
+  id           String   @id // `${itemId}::${locationType}:${locationId}`
+  itemId       String
+  locationType String // shop | warehouse
+  locationId   String
+  qty          Float    @default(0) // বেস-ইউনিটে
+  minQty       Float    @default(0)
+  updatedAt    DateTime @updatedAt
+  deletedAt    DateTime?
+
+  @@index([itemId])
+  @@index([locationType, locationId])
+}
+
+// ---------- স্টক মুভমেন্ট (append-only লেজার) ----------
+model StockMovement {
+  id           String    @id
+  itemId       String
+  locationType String
+  locationId   String
+  kind         String // purchase_in | sale_out | transfer_out | transfer_in | return_in | adjust_in | adjust_out | damage_out
+  qty          Float     @default(0) // লেনদেন-ইউনিটে পরিমাণ
+  unit         String    @default("")
+  baseQty      Float     @default(0) // বেস-ইউনিটে পরিমাণ (ধনাত্মক)
+  balanceAfter Float     @default(0)
+  refType      String    @default("") // due | return | transfer | adjust | manual | opening
+  refId        String?
+  userId       String?
+  userName     String    @default("")
+  note         String    @default("")
+  at           DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime? // ব্যবহার হয় না — লেজার append-only
+
+  @@index([itemId])
+  @@index([locationType, locationId])
+  @@index([at])
+}
+
+// ---------- স্টক ট্রান্সফার (রিকোয়েস্ট → অনুমোদন → চালান → গ্রহণ) ----------
+model StockTransfer {
+  id               String   @id
+  fromType         String // shop | warehouse
+  fromId           String
+  toType           String
+  toId             String
+  status           String   @default("requested") // requested|approved|in_transit|received|cancelled
+  items            String   @default("[]") // TransferItem[] JSON
+  chalanNo         String   @default("")
+  note             String   @default("")
+  requestedById    String?
+  requestedByName  String   @default("")
+  approvedById     String?
+  approvedByName   String   @default("")
+  receivedById     String?
+  receivedByName   String   @default("")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  deletedAt        DateTime?
+
+  @@index([status])
+  @@index([fromType, fromId])
+  @@index([toType, toId])
+}
+
+// ---------- মাল গণনা (স্টক কাউন্ট — অনুমোদনসহ) ----------
+model StockAdjust {
+  id              String   @id
+  itemId          String
+  itemName        String   @default("")
+  locationType    String
+  locationId      String
+  countedQty      Float    @default(0)
+  systemQty       Float    @default(0)
+  diffQty         Float    @default(0)
+  note            String   @default("")
+  status          String   @default("pending") // pending|approved|rejected
+  requestedById   String?
+  requestedByName String   @default("")
+  approvedById    String?
+  approvedByName  String   @default("")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  deletedAt        DateTime?
+
+  @@index([status])
+  @@index([itemId])
+  @@index([locationType, locationId])
 }

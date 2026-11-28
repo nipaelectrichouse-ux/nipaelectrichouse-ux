@@ -82,7 +82,11 @@ export const PERMISSION_MATRIX: Record<Role, Permission[]> = {
   staff_warehouse: STAFF_WAREHOUSE,
 };
 
-/** রোল-এ পারমিশন আছে কি না — অজানা রোল = কিছুই না (fail-closed) */
+/** রোল-এ পারমিশন আছে কি না — অজানা রোল = কিছুই না (fail-closed)
+ *  ⚠️ সার্ভার-এনফোর্সমেন্টের সীমা (২০২৬-১১ পর্যন্ত): স্টক-টেবিল
+ * (movements/levels/transfers/adjusts/shops/warehouses) ও users-পুশ সার্ভারে
+ * স্যানিটাইজ হয়; items/categories/customers/dues/returns-এর জন্য সার্ভার-গার্ড
+ * ফেজ ৩-এ আসবে — এখন ক্লায়েন্ট-গেট + অডিট রোগাচার্ম। */
 export function can(role: string | null | undefined, permission: Permission): boolean {
   if (!role || !(ROLES as readonly string[]).includes(role)) return false;
   return PERMISSION_MATRIX[role as Role].includes(permission);
