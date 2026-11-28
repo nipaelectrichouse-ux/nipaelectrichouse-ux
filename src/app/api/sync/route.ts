@@ -64,7 +64,9 @@ function sqlNullableStr(v: unknown): string {
 }
 function sqlBool(v: unknown): string { return v ? '1' : '0'; }
 
-/** এক টেবিলের বাল্ক আপসার্ট — মাল্টি-রো INSERT … ON DUPLICATE KEY UPDATE (৫০-রো চাংকে) */
+/** এক টেবিলের বাল্ক আপসার্ট — মাল্টি-রো INSERT … ON DUPLICATE KEY UPDATE (৫০-রো চাংকে)
+ * LWW: সার্ভারে থাকা রেকর্ডের updatedAt-এর চেয়ে পুরনো push এলে সেটি প্রত্যাখ্যাত হয় —
+ * (নতুন ডিভাইসের সিড-পুশ ইউজারের ডিলিট/এডিট আর মুছে ফেলে না) */
 interface TableSpec {
   table: string;
   cols: string[];
@@ -73,7 +75,11 @@ interface TableSpec {
 async function bulkUpsert(recs: Rec[], spec: TableSpec): Promise<number> {
   if (recs.length === 0) return 0;
   const values = recs.map(spec.row);
-  const upd = spec.cols.map(c => `\`${c}\`=VALUES(\`${c}\`)`).join(', ');
+  // শুধু নতুন/সমান-সংস্করণ push-ই কলাম আপডেট করবে (LWW)
+  const upd = spec.cols.map(c => {
+    if (c === 'updatedAt') return `\`updatedAt\` = IF(VALUES(\`updatedAt\`) >= \`updatedAt\`, VALUES(\`updatedAt\`), \`updatedAt\`)`;
+    return `\`${c}\` = IF(VALUES(\`updatedAt\`) >= \`updatedAt\`, VALUES(\`${c}\`), \`${c}\`)`;
+  }).join(', ');
   const CH = 50; // প্রতি কোয়েরিতে সর্বোচ্চ রো
   for (let i = 0; i < values.length; i += CH) {
     const chunk = values.slice(i, i + CH);
