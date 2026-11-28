@@ -55,7 +55,7 @@ export async function ensureSeeded(): Promise<void> {
     synced: 0, updatedAt: ts(r.createdAt), deleted: 0,
   }));
 
-  await db.transaction('rw', db.categories, db.items, db.customers, db.dues, db.returns, db.syncMeta, async () => {
+  await db.transaction('rw', [db.categories, db.items, db.customers, db.dues, db.returns, db.syncMeta], async () => {
     await db.categories.bulkPut(categories);
     await db.items.bulkPut(items);
     await db.customers.bulkPut(customers);

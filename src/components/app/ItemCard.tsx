@@ -85,6 +85,14 @@ export default function ItemCard({ item, map }: { item: ItemRec; map: CatMap }) 
       showToast('পরিমাণ সঠিক নয় — ০-এর বেশি দিন', 'error');
       return;
     }
+    // রেট সেট নেই → মেমোতে ৳০ এন্ট্রি হবে না; সোজা এডিট ফর্ম খুলে দিচ্ছি
+    if (opt.rate <= 0) {
+      showToast('⚠️ এই আইটেমের রেট সেট নেই — আগে দাম দিন', 'error');
+      setEditingItem(item);
+      setOpenModal('itemForm');
+      setQty('');
+      return;
+    }
     actions.addToActiveDraft({
       itemId: item.id, categoryId: item.categoryId,
       name, qty: q, unit: opt.unit, rate: opt.rate,
@@ -97,6 +105,7 @@ export default function ItemCard({ item, map }: { item: ItemRec; map: CatMap }) 
     const o = opt;
     if (!o) return;
     actions.addReturnItem({
+      itemId: item.id, categoryId: item.categoryId,
       name, qty: q > 0 ? q : 1, unit: o.unit, rate: o.rate,
       total: Math.round((q > 0 ? q : 1) * o.rate * 100) / 100,
     });
@@ -107,6 +116,7 @@ export default function ItemCard({ item, map }: { item: ItemRec; map: CatMap }) 
     const o = opt;
     if (!o) return;
     actions.addExchangeItem({
+      itemId: item.id, categoryId: item.categoryId,
       name, qty: q > 0 ? q : 1, unit: o.unit, rate: o.rate,
       total: Math.round((q > 0 ? q : 1) * o.rate * 100) / 100,
     });

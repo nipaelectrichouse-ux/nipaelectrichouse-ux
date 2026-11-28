@@ -146,6 +146,18 @@ body.rk-body.hide-wholesale .rates-split-wrapper { grid-template-columns: 1fr !i
 .alert-success { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
 .alert-error { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
 
+/* ---------------- গ্লোবাল টোস্ট (সব পেজ/মোডালের উপরে) ---------------- */
+.toast-global {
+  position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
+  z-index: 600; max-width: min(92vw, 430px); width: auto;
+  padding: 11px 16px; border-radius: 12px; font-size: 13px; font-weight: 700;
+  box-shadow: 0 8px 28px rgba(0,0,0,0.28); text-align: center;
+  word-break: break-word; animation: toastIn 0.22s ease;
+}
+.toast-success { background: #052e16; color: #bbf7d0; border: 1px solid #16a34a; }
+.toast-error { background: #450a0a; color: #fecaca; border: 1px solid #ef4444; }
+@keyframes toastIn { from { opacity: 0; transform: translateX(-50%) translateY(-10px); } to { opacity: 1; transform: translateX(-50%) translateY(0); } }
+
 /* ---------------- আইটেম লিস্ট + কার্ড ---------------- */
 .items-list { padding: 12px; display: flex; flex-direction: column; gap: 12px; }
 
@@ -186,10 +198,11 @@ body.rk-body.hide-wholesale .rates-split-wrapper { grid-template-columns: 1fr !i
 .item-note-inline { font-size: 12px; color: #92400e; background: #fffbeb; padding: 3px 7px; border-radius: 6px; display: inline-block; margin-top: 2px; }
 .sync-tag { color: #92400e; background: #fef3c7; border: 1px dashed #fde68a; font-size: 9.5px; font-weight: 700; padding: 1px 6px; border-radius: 5px; }
 
-.mini-actions { display: flex; gap: 3px; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; }
+.mini-actions { display: flex; gap: 4px; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; }
 .btn-mini {
-  border: 1px solid #e2e8f0; background: #f8fafc; border-radius: 6px;
-  padding: 4px 6px; font-size: 12px; cursor: pointer;
+  border: 1px solid #e2e8f0; background: #f8fafc; border-radius: 7px;
+  padding: 6px 8px; font-size: 13px; cursor: pointer; min-width: 34px; min-height: 34px;
+  display: inline-flex; align-items: center; justify-content: center;
 }
 .btn-mini.shortage-on { background: #fee2e2; border-color: #f87171; }
 
@@ -402,15 +415,15 @@ body.memo-page-active #mainRateKhataWrapper { display: none; }
   position: sticky; top: 0; z-index: 20;
   background: #0f172a; color: #fff;
   padding: 10px 12px; display: flex; justify-content: space-between; align-items: center;
-  box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+  box-shadow: 0 2px 8px rgba(0,0,0,0.2); gap: 8px;
 }
 .btn-back-rate {
   background: #1e293b; color: #fff; border: 1px solid #334155;
-  padding: 6px 10px; border-radius: 8px; font-size: 12px; font-weight: 700; cursor: pointer;
+  padding: 8px 12px; border-radius: 8px; font-size: 12px; font-weight: 700; cursor: pointer; min-height: 44px;
 }
 .btn-new-draft {
   background: #f59e0b; color: #0f172a; border: none;
-  padding: 6px 11px; border-radius: 8px; font-size: 12px; font-weight: 800; cursor: pointer;
+  padding: 8px 13px; border-radius: 8px; font-size: 12px; font-weight: 800; cursor: pointer; min-height: 44px;
 }
 .draft-tabs-bar {
   display: flex; gap: 6px; overflow-x: auto; padding: 8px 12px;
@@ -419,17 +432,19 @@ body.memo-page-active #mainRateKhataWrapper { display: none; }
 .draft-tabs-bar::-webkit-scrollbar { display: none; }
 .draft-tab {
   display: inline-flex; align-items: center; gap: 6px;
-  padding: 7px 12px; border-radius: 10px; border: 1.5px solid #cbd5e1;
-  background: #fff; color: #334155; font-size: 12px; font-weight: 700;
-  white-space: nowrap; cursor: pointer;
+  padding: 9px 13px; border-radius: 10px; border: 1.5px solid #cbd5e1;
+  background: #fff; color: #334155; font-size: 12.5px; font-weight: 700;
+  white-space: nowrap; cursor: pointer; min-height: 44px; transition: all 0.15s;
 }
+.draft-tab .draft-tab-label { pointer-events: none; }
 .draft-tab.active {
   background: var(--primary); color: #fff; border-color: var(--primary);
   box-shadow: 0 2px 6px rgba(15,118,110,0.3);
 }
+.draft-add-tab { border-style: dashed; color: #0f766e; background: #f0fdfa; }
 .draft-close-x {
   background: rgba(0,0,0,0.15); border: none; color: inherit;
-  border-radius: 50%; width: 18px; height: 18px; font-size: 11px;
+  border-radius: 50%; width: 22px; height: 22px; font-size: 11px;
   display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
 }
 .memo-workspace-body {

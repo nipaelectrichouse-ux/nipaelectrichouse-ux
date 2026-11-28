@@ -53,10 +53,10 @@ export default function LoginScreen({ onUnlock }: { onUnlock: () => void }) {
   );
 }
 
-export function StatusPill({ state, online, pending, onClick }: {
-  state: string; online: boolean; pending: number; onClick?: () => void;
+export function StatusPill({ state, online, pending, lastError, onClick }: {
+  state: string; online: boolean; pending: number; lastError?: string | null; onClick?: () => void;
 }) {
-  let cls = 's-offline', label = 'Offline Mode', dot = '';
+  let cls = 's-offline', label = 'Offline Mode';
   if (!online || state === 'offline') { cls = 's-offline'; label = 'Offline Mode'; }
   else if (state === 'syncing') { cls = 's-syncing'; label = 'Syncing...'; }
   else if (state === 'error') { cls = 's-error'; label = 'Sync Error'; }
@@ -64,7 +64,7 @@ export function StatusPill({ state, online, pending, onClick }: {
   else if (state === 'synced') { cls = 's-synced'; label = 'Online • Synced'; }
   else { cls = 's-synced'; label = 'Online'; }
   return (
-    <button type="button" className={`sync-badge ${cls}`} onClick={onClick} title="সিঙ্ক স্ট্যাটাস">
+    <button type="button" className={`sync-badge ${cls}`} onClick={onClick} title={lastError ? `সিঙ্ক এরর: ${lastError}` : 'সিঙ্ক স্ট্যাটাস'}>
       <span className="dot" />
       {label}
     </button>

@@ -103,15 +103,16 @@ export default function Page() {
 
   return (
     <>
+      {/* গ্লোবাল টোস্ট — সব পেজ/মোডালের উপরে দেখা যায় */}
+      {toast && (
+        <div className={`toast-global ${toast.type === 'error' ? 'toast-error' : 'toast-success'}`} role="status">
+          {toast.msg}
+        </div>
+      )}
+
       <div id="mainRateKhataWrapper">
         <AppHeader itemCount={visibleItems.length} />
         <CategoryTabs categories={categories} />
-
-        {toast && (
-          <div className={`alert ${toast.type === 'error' ? 'alert-error' : 'alert-success'}`} role="status">
-            {toast.msg}
-          </div>
-        )}
 
         <div className="items-list">
           {visibleItems.length === 0 && (

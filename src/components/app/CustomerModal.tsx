@@ -7,7 +7,7 @@ import { db, dirty } from '@/lib/dexie/db';
 import { useCustomers, useDues } from '@/hooks/useAppData';
 import { useUIStore } from '@/lib/uiStore';
 import { buildMemoPrintHtml, triggerPrintHtml } from '@/lib/print';
-import { fmtDate, genId } from '@/lib/format';
+import { fmtDate, fmtDateSafe, genId } from '@/lib/format';
 import type { CustomerRec } from '@/lib/types';
 
 const TYPES = [
@@ -137,7 +137,7 @@ export default function CustomerModal() {
           {historyMemos.map(m => (
             <div key={m.id} className="cust-card" style={{ borderLeftColor: m.dueAmount > 0 ? '#dc2626' : '#16a34a' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontWeight: 700, fontSize: 12.5 }}>মেমো #{m.id} — {fmtDate(m.entryDate || m.createdAt)}</span>
+                <span style={{ fontWeight: 700, fontSize: 12.5 }}>মেমো #{m.id} — {fmtDateSafe(m.entryDate || m.createdAt)}</span>
                 {m.dueAmount > 0 ? <span className="badge-due">বাকি ৳{m.dueAmount.toFixed(0)}</span> : <span className="badge-paid">Paid</span>}
               </div>
               <div className="memo-pre" style={{ marginTop: 5, fontSize: 11.5 }}>{m.memoDetails}</div>

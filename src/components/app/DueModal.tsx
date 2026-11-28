@@ -7,7 +7,7 @@ import { db, dirty } from '@/lib/dexie/db';
 import { useDues } from '@/hooks/useAppData';
 import { useUIStore } from '@/lib/uiStore';
 import { buildMemoPrintHtml, triggerPrintHtml } from '@/lib/print';
-import { fmtDate } from '@/lib/format';
+import { fmtDate, fmtDateSafe } from '@/lib/format';
 
 export default function DueModal() {
   const { openModal, setOpenModal, showToast } = useUIStore();
@@ -66,8 +66,8 @@ export default function DueModal() {
             <span style={{ color: '#dc2626', fontWeight: 800, fontSize: 14 }}>বাকি: ৳{m.dueAmount.toFixed(2)}</span>
           </div>
           <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 3 }}>
-            📅 বাকির তারিখ: {fmtDate(m.entryDate || m.createdAt)}
-            {m.updatedAt > 0 && fmtDate(m.createdAt) !== fmtDate(new Date(m.updatedAt)) && <> &nbsp;|&nbsp; 🕒 সর্বশেষ জমা: {fmtDate(m.updatedAt)}</>}
+            📅 বাকির তারিখ: {fmtDateSafe(m.entryDate || m.createdAt)}
+            {m.updatedAt > 0 && fmtDate(m.createdAt) !== fmtDate(new Date(m.updatedAt)) && <> &nbsp;|&nbsp; 🕒 সর্বশেষ জমা: {fmtDate(new Date(m.updatedAt))}</>}
           </div>
           <div style={{ fontSize: 12, color: '#475569', marginTop: 2 }}>📞 {m.customerPhone || '—'}</div>
           <div style={{ fontSize: 12, marginTop: 2, fontWeight: 600 }}>মোট: ৳{m.totalAmount.toFixed(2)} | জমা: ৳{m.paidAmount.toFixed(2)}</div>

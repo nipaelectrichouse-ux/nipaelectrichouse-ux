@@ -156,15 +156,18 @@ export const useActionsStore = create<ActionsStore>((set, get) => ({
 
   addReturnItem: (it) => {
     const { returnItems } = get();
-    const existing = returnItems.find(x => x.name === it.name && x.unit === it.unit && x.rate === it.rate);
+    // মার্জ-কী: itemId-ভিত্তিক — একই নামের ভিন্ন আইটেম (১/২ সাদা / ১/২ কালো) আলাদা সারিতে থাকবে
+    const key = (x: ExchangeItem) => `${x.itemId ?? ('legacy:' + x.name)}|${x.unit}|${x.rate}`;
+    const incoming = `${it.itemId ?? ('legacy:' + it.name)}|${it.unit}|${it.rate}`;
+    const existing = returnItems.find(x => key(x) === incoming);
     if (existing) {
-      existing.qty += it.qty;
-      existing.total = existing.qty * existing.rate;
+      existing.qty = Math.round((existing.qty + it.qty) * 100) / 100;
+      existing.total = Math.round(existing.qty * existing.rate * 100) / 100;
       set({ returnItems: [...returnItems] });
     } else {
       set({ returnItems: [...returnItems, it] });
     }
-    useUIStore.getState().showToast(`🔄 ফেরত লিস্টে: ${it.name}`);
+    useUIStore.getState().showToast(`🔄 ফেরত লিস্টে: ${it.name} ×${it.qty}`);
   },
 
   updateReturnItemQty: (row, qty) => {
@@ -184,15 +187,18 @@ export const useActionsStore = create<ActionsStore>((set, get) => ({
 
   addExchangeItem: (it) => {
     const { exchangeItems } = get();
-    const existing = exchangeItems.find(x => x.name === it.name && x.unit === it.unit && x.rate === it.rate);
+    // মার্জ-কী: itemId-ভিত্তিক — একই নামের ভিন্ন আইটেম আলাদা সারিতে থাকবে
+    const key = (x: ExchangeItem) => `${x.itemId ?? ('legacy:' + x.name)}|${x.unit}|${x.rate}`;
+    const incoming = `${it.itemId ?? ('legacy:' + it.name)}|${it.unit}|${it.rate}`;
+    const existing = exchangeItems.find(x => key(x) === incoming);
     if (existing) {
-      existing.qty += it.qty;
-      existing.total = existing.qty * existing.rate;
+      existing.qty = Math.round((existing.qty + it.qty) * 100) / 100;
+      existing.total = Math.round(existing.qty * existing.rate * 100) / 100;
       set({ exchangeItems: [...exchangeItems] });
     } else {
       set({ exchangeItems: [...exchangeItems, it] });
     }
-    useUIStore.getState().showToast(`⬆️ বদলে নেওয়া: ${it.name} (${it.unit})`);
+    useUIStore.getState().showToast(`⬆️ বদলে নেওয়া: ${it.name} (${it.unit}) ×${it.qty}`);
   },
 
   updateExchangeItemQty: (row, qty) => {
