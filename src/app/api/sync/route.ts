@@ -1,10 +1,10 @@
 // ============================================================
-// POST /api/sync — অটো-সিঙ্ক হার্ট (v2 — দ্রুত + নির্ভুল)
-// ১. ক্লায়েন্টের synced:false রেকর্ড TiDB MySQL-এ সেভ:
-//    • নতুন রেকর্ড → createMany (১ কোয়েরিতে বাল্ক ইনসার্ট — খুব দ্রুত)
-//    • পুরনো রেকর্ড → আপডেট (সাধারণত কম সংখ্যক)
+// POST /api/sync — অটো-সিঙ্ক হার্ট (v3 — বাল্ক SQL, অতি দ্রুত)
+// ১. ক্লায়েন্টের রেকর্ড → TiDB-তে এক কোয়েরিতে বাল্ক আপসার্ট:
+//    INSERT INTO … VALUES (…),(…)… ON DUPLICATE KEY UPDATE col=VALUES(col)
+//    (আগের রেকর্ড-প্রতি আপসার্ট ১.৩ সে/টা → ১২৭ রেকর্ডে ৬০-১৫০ সেকেন্ড = টাইমআউট!)
 // ২. সার্ভার স্টেট রিটার্ন — `since` দিলে শুধু নতুন পরিবর্তন (ডেল্টা পুল)
-// ৩. তারিখ পার্সিং ঠিক করা হয়েছে (আগে "2026-11-28..." → 1970 হয়ে যেত!)
+// ৩. তারিখ পার্সিং ঠিক (আগে "2026-11-28…" → 1970-01-01 হয়ে যেত!)
 // ============================================================
 import { db as prisma } from '@/lib/db';
 import { corsJson, CORS_HEADERS } from '@/lib/cors';
@@ -42,32 +42,43 @@ function epochMs(v: unknown): number | null {
   const t = Date.parse(s); // ISO তারিখ স্ট্রিং
   return isNaN(t) ? null : t;
 }
-function dateOf(v: unknown): Date { const n = epochMs(v); return new Date(n ?? Date.now()); }
-function dateOrNull(v: unknown): Date | null { const n = epochMs(v); return n === null ? null : new Date(n); }
-
-/** টেবিল-জেনেরিক বাল্ক-আপসার্ট: নতুন → createMany, পুরনো → update */
-interface SyncTableModel {
-  findMany: (a: { where: { id: { in: string[] } }; select: { id: boolean } }) => Promise<{ id: string }[]>;
-  createMany: (a: { data: Record<string, unknown>[] }) => Promise<unknown>;
-  update: (a: { where: { id: string }; data: Record<string, unknown> }) => Promise<unknown>;
+/** MySQL DATETIME literal-এর ভেতরের মান: 'YYYY-MM-DD HH:MM:SS' (UTC) */
+function sqlDate(v: unknown): string {
+  const n = epochMs(v);
+  if (n === null) return 'NULL';
+  return `'${new Date(n).toISOString().slice(0, 19).replace('T', ' ')}'`;
 }
-const asTableModel = (m: unknown): SyncTableModel => m as SyncTableModel;
-async function applyTable(recs: Rec[], model: SyncTableModel, build: (r: Rec, isNew: boolean) => Record<string, unknown>): Promise<number> {
-  if (recs.length === 0) return 0;
-  const ids = recs.map(r => r.id);
-  const existingRows = await model.findMany({ where: { id: { in: ids } }, select: { id: true } });
-  const existingIds = new Set(existingRows.map(e => e.id));
 
-  // নতুন + non-deleted → বাল্ক ইনসার্ট (১ কোয়েরি)
-  // (সার্ভারে নেই-এমন টম্বস্টোন তৈরি করা অর্থহীন — স্কিপ)
-  const inserts = recs.filter(r => !existingIds.has(r.id) && !r.deleted);
-  if (inserts.length > 0) {
-    await model.createMany({ data: inserts.map(r => build(r, true)) });
-  }
-  // সার্ভারে আছে → আপডেট (টম্বস্টোনসহ)
-  for (const r of recs) {
-    if (!existingIds.has(r.id)) continue;
-    await model.update({ where: { id: r.id }, data: build(r, false) });
+// ---------- SQL নিরাপদ মান বিল্ডার ----------
+function sqlStr(v: unknown): string {
+  const s = str(v);
+  return `'${s.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r/g, '\\r').replace(/\n/g, '\\n')}'`;
+}
+function sqlNum(v: unknown, d = 0): string {
+  const n = num(v, d);
+  return Number.isFinite(n) ? n.toFixed(4) : String(d);
+}
+function sqlNullableStr(v: unknown): string {
+  const s = nullableStr(v);
+  return s === null ? 'NULL' : sqlStr(s);
+}
+function sqlBool(v: unknown): string { return v ? '1' : '0'; }
+
+/** এক টেবিলের বাল্ক আপসার্ট — মাল্টি-রো INSERT … ON DUPLICATE KEY UPDATE (৫০-রো চাংকে) */
+interface TableSpec {
+  table: string;
+  cols: string[];
+  row: (r: Rec) => string; // এক রো-র VALUES অংশ
+}
+async function bulkUpsert(recs: Rec[], spec: TableSpec): Promise<number> {
+  if (recs.length === 0) return 0;
+  const values = recs.map(spec.row);
+  const upd = spec.cols.map(c => `\`${c}\`=VALUES(\`${c}\`)`).join(', ');
+  const CH = 50; // প্রতি কোয়েরিতে সর্বোচ্চ রো
+  for (let i = 0; i < values.length; i += CH) {
+    const chunk = values.slice(i, i + CH);
+    const sql = `INSERT INTO \`${spec.table}\` (\`${spec.cols.join('`, `')}\`) VALUES ${chunk.join(', ')} ON DUPLICATE KEY UPDATE ${upd}`;
+    await prisma.$executeRawUnsafe(sql);
   }
   return recs.length;
 }
@@ -82,80 +93,39 @@ export async function POST(req: Request): Promise<Response> {
 
   try {
     // ---------- categories ----------
-    applied.categories = await applyTable(
-      (ch.categories || []) as Rec[],
-      asTableModel(prisma.category),
-      (r, isNew) => ({
-        ...(isNew ? { id: r.id, createdAt: dateOf(r.createdAt ?? r.updatedAt) } : {}),
-        parentId: nullableStr(r.parentId), nameBn: str(r.nameBn), nameEn: str(r.nameEn),
-        colorCode: str(r.colorCode, '#0f766e'),
-        deletedAt: r.deleted ? dateOf(r.updatedAt) : null,
-        updatedAt: dateOf(r.updatedAt),
-      }),
-    );
+    applied.categories = await bulkUpsert((ch.categories || []) as Rec[], {
+      table: 'Category',
+      cols: ['id', 'parentId', 'nameBn', 'nameEn', 'colorCode', 'createdAt', 'updatedAt', 'deletedAt'],
+      row: r => `(${sqlStr(r.id)}, ${sqlNullableStr(r.parentId)}, ${sqlStr(r.nameBn)}, ${sqlStr(r.nameEn)}, ${sqlStr(str(r.colorCode, '#0f766e'))}, ${sqlDate(r.createdAt ?? r.updatedAt)}, ${sqlDate(r.updatedAt)}, ${r.deleted ? sqlDate(r.updatedAt) : 'NULL'})`,
+    });
 
     // ---------- items ----------
-    applied.items = await applyTable(
-      (ch.items || []) as Rec[],
-      asTableModel(prisma.item),
-      (r, isNew) => ({
-        ...(isNew ? { id: r.id, createdAt: dateOf(r.createdAt ?? r.updatedAt) } : {}),
-        categoryId: nullableStr(r.categoryId), nameBn: str(r.nameBn), nameEn: str(r.nameEn),
-        brand: str(r.brand), rackLocation: str(r.rackLocation), itemSystem: str(r.itemSystem, 'piece'),
-        wholesaleRate: num(r.wholesaleRate), electricianMargin: num(r.electricianMargin, 8),
-        retailMargin: num(r.retailMargin, 15), unitCapacity: num(r.unitCapacity, 1),
-        capacityUnit: str(r.capacityUnit, 'gaj'), isShortage: !!r.isShortage,
-        notes: str(r.notes), imagePath: str(r.imagePath),
-        deletedAt: r.deleted ? dateOf(r.updatedAt) : null,
-        updatedAt: dateOf(r.updatedAt),
-      }),
-    );
+    applied.items = await bulkUpsert((ch.items || []) as Rec[], {
+      table: 'Item',
+      cols: ['id', 'categoryId', 'nameBn', 'nameEn', 'brand', 'rackLocation', 'itemSystem', 'wholesaleRate', 'electricianMargin', 'retailMargin', 'unitCapacity', 'capacityUnit', 'isShortage', 'notes', 'imagePath', 'createdAt', 'updatedAt', 'deletedAt'],
+      row: r => `(${sqlStr(r.id)}, ${sqlNullableStr(r.categoryId)}, ${sqlStr(r.nameBn)}, ${sqlStr(r.nameEn)}, ${sqlStr(r.brand)}, ${sqlStr(r.rackLocation)}, ${sqlStr(str(r.itemSystem, 'piece'))}, ${sqlNum(r.wholesaleRate)}, ${sqlNum(r.electricianMargin, 8)}, ${sqlNum(r.retailMargin, 15)}, ${sqlNum(r.unitCapacity, 1)}, ${sqlStr(str(r.capacityUnit, 'gaj'))}, ${sqlBool(r.isShortage)}, ${sqlStr(r.notes)}, ${sqlStr(r.imagePath)}, ${sqlDate(r.createdAt ?? r.updatedAt)}, ${sqlDate(r.updatedAt)}, ${r.deleted ? sqlDate(r.updatedAt) : 'NULL'})`,
+    });
 
     // ---------- customers ----------
-    applied.customers = await applyTable(
-      (ch.customers || []) as Rec[],
-      asTableModel(prisma.customer),
-      (r, isNew) => ({
-        ...(isNew ? { id: r.id, createdAt: dateOf(r.createdAt ?? r.updatedAt) } : {}),
-        name: str(r.name), phone: str(r.phone), address: str(r.address),
-        customerType: str(r.customerType, 'Customer'), notes: str(r.notes),
-        deletedAt: r.deleted ? dateOf(r.updatedAt) : null,
-        updatedAt: dateOf(r.updatedAt),
-      }),
-    );
+    applied.customers = await bulkUpsert((ch.customers || []) as Rec[], {
+      table: 'Customer',
+      cols: ['id', 'name', 'phone', 'address', 'customerType', 'notes', 'createdAt', 'updatedAt', 'deletedAt'],
+      row: r => `(${sqlStr(r.id)}, ${sqlStr(r.name)}, ${sqlStr(r.phone)}, ${sqlStr(r.address)}, ${sqlStr(str(r.customerType, 'Customer'))}, ${sqlStr(r.notes)}, ${sqlDate(r.createdAt ?? r.updatedAt)}, ${sqlDate(r.updatedAt)}, ${r.deleted ? sqlDate(r.updatedAt) : 'NULL'})`,
+    });
 
     // ---------- dues (বাকি খাতা / মেমো) ----------
-    applied.dues = await applyTable(
-      (ch.dues || []) as Rec[],
-      asTableModel(prisma.dueLedger),
-      (r, isNew) => ({
-        ...(isNew ? { id: r.id, createdAt: dateOf(r.createdAt ?? r.updatedAt) } : {}),
-        customerId: nullableStr(r.customerId), customerName: str(r.customerName),
-        customerPhone: str(r.customerPhone), customerType: str(r.customerType, 'Customer'),
-        memoDetails: str(r.memoDetails), memoJson: nullableStr(r.memoJson),
-        totalAmount: num(r.totalAmount), paidAmount: num(r.paidAmount), dueAmount: num(r.dueAmount),
-        entryDate: dateOrNull(r.entryDate),
-        deletedAt: r.deleted ? dateOf(r.updatedAt) : null,
-        updatedAt: dateOf(r.updatedAt),
-      }),
-    );
+    applied.dues = await bulkUpsert((ch.dues || []) as Rec[], {
+      table: 'DueLedger',
+      cols: ['id', 'customerId', 'customerName', 'customerPhone', 'customerType', 'memoDetails', 'memoJson', 'totalAmount', 'paidAmount', 'dueAmount', 'entryDate', 'createdAt', 'updatedAt', 'deletedAt'],
+      row: r => `(${sqlStr(r.id)}, ${sqlNullableStr(r.customerId)}, ${sqlStr(r.customerName)}, ${sqlStr(r.customerPhone)}, ${sqlStr(str(r.customerType, 'Customer'))}, ${sqlStr(r.memoDetails)}, ${sqlNullableStr(r.memoJson)}, ${sqlNum(r.totalAmount)}, ${sqlNum(r.paidAmount)}, ${sqlNum(r.dueAmount)}, ${sqlDate(r.entryDate)}, ${sqlDate(r.createdAt ?? r.updatedAt)}, ${sqlDate(r.updatedAt)}, ${r.deleted ? sqlDate(r.updatedAt) : 'NULL'})`,
+    });
 
     // ---------- returns (রিটার্ন/এক্সচেঞ্জ) ----------
-    applied.returns = await applyTable(
-      (ch.returns || []) as Rec[],
-      asTableModel(prisma.returnsLog),
-      (r, isNew) => ({
-        ...(isNew ? { id: r.id, createdAt: dateOf(r.createdAt ?? r.updatedAt) } : {}),
-        customerId: nullableStr(r.customerId), customerName: str(r.customerName),
-        customerPhone: str(r.customerPhone), returnCondition: str(r.returnCondition, 'good'),
-        returnedItems: str(r.returnedItems), returnedTotal: num(r.returnedTotal),
-        exchangedItems: str(r.exchangedItems), exchangedTotal: num(r.exchangedTotal),
-        netBalance: num(r.netBalance), settledCash: num(r.settledCash),
-        settlementStatus: str(r.settlementStatus, 'Settled'), notes: str(r.notes),
-        deletedAt: r.deleted ? dateOf(r.updatedAt) : null,
-        updatedAt: dateOf(r.updatedAt),
-      }),
-    );
+    applied.returns = await bulkUpsert((ch.returns || []) as Rec[], {
+      table: 'ReturnsLog',
+      cols: ['id', 'customerId', 'customerName', 'customerPhone', 'returnCondition', 'returnedItems', 'returnedTotal', 'exchangedItems', 'exchangedTotal', 'netBalance', 'settledCash', 'settlementStatus', 'notes', 'createdAt', 'updatedAt', 'deletedAt'],
+      row: r => `(${sqlStr(r.id)}, ${sqlNullableStr(r.customerId)}, ${sqlStr(r.customerName)}, ${sqlStr(r.customerPhone)}, ${sqlStr(str(r.returnCondition, 'good'))}, ${sqlStr(r.returnedItems)}, ${sqlNum(r.returnedTotal)}, ${sqlStr(r.exchangedItems)}, ${sqlNum(r.exchangedTotal)}, ${sqlNum(r.netBalance)}, ${sqlNum(r.settledCash)}, ${sqlStr(str(r.settlementStatus, 'Settled'))}, ${sqlStr(r.notes)}, ${sqlDate(r.createdAt ?? r.updatedAt)}, ${sqlDate(r.updatedAt)}, ${r.deleted ? sqlDate(r.updatedAt) : 'NULL'})`,
+    });
 
     // ---------- সার্ভার স্টেট (pull) — ডেল্টা: `since`-এর পরে বদলানো রেকর্ডই ফেরত যায় ----------
     // ৫ মিনিট ওভারল্যাপ রাখা হয় — ক্লক-স্কু থাকলেও কোনো রেকর্ড মিস হবে না (LWW মার্জ ইডেম্পোটেন্ট)
