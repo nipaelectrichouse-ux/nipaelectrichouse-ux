@@ -56,7 +56,9 @@ export async function POST(req: Request): Promise<Response> {
       if (rateLimited(`setup:${ip}`, 5)) {
         return json(req, { ok: false, error: 'অনেক বেশি চেষ্টা — এক মিনিট পরে আবার / Too many attempts' }, { status: 429 });
       }
-      const total = await prisma.user.count({ where: { deletedAt: null } });
+      // ইতিহাসে কোনো ইউজার-রো-ই (সফট-ডিলিটেডসহ) থাকলে সেটআপ বন্ধ —
+      // সব ইউজার ডিলিট করে পুনঃসেটআপ takeover আটকায়
+      const total = await prisma.user.count();
       if (total > 0) {
         return json(req, { ok: false, error: 'সেটআপ আগেই সম্পন্ন — লগইন করুন / Setup already completed' }, { status: 409 });
       }

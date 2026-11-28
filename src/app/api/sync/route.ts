@@ -46,8 +46,9 @@ async function guardUsersPush(pushUsers: Rec[], ctx: { user: { id: string; role:
   if (ctx.user && can(ctx.user.role, 'users.manage')) return; // মালিক/সুপার-অ্যাডমিন — সব ঠিক
 
   if (!ctx.user) {
-    // বুটস্ট্র্যাপ-জানালায় (কোনো ইউজার নেই) আগত user-push হলো প্রথম সেটআপ — অনুমোদিত
-    const total = await prisma.user.count({ where: { deletedAt: null } });
+    // বুটস্ট্র্যাপ-জানালায় (কোনো ইউজার-রো-ই নেই — সফট-ডিলিটেডসহ) আগত
+    // user-push হলো প্রথম সেটআপ — অনুমোদিত
+    const total = await prisma.user.count();
     if (total === 0) return;
     throw new AuthError('ইউজার ডাটা পাঠানোর অনুমতি নেই / Not allowed to push users', 403, 'USER_PUSH');
   }
@@ -132,8 +133,8 @@ async function bulkUpsert(recs: Rec[], spec: TableSpec): Promise<number> {
       const upd = spec.cols.map(c => {
         if (c === 'updatedAt') return `\`updatedAt\` = IF(VALUES(\`updatedAt\`) >= \`updatedAt\`, VALUES(\`updatedAt\`), \`updatedAt\`)`;
         if (spec.colGuards?.[c]) {
-          // পুশ করা মান '[hidden]'/খালি কিন্তু সার্ভারে আসল মান আছে → সার্ভারেরটাই থাকবে
-          return `\`${c}\` = IF(VALUES(\`${c}\`) IN ('[hidden]', '') AND \`${c}\` <> '', \`${c}\`, IF(VALUES(\`updatedAt\`) >= \`updatedAt\`, VALUES(\`${c}\`), \`${c}\`))`;
+          // '[hidden]'/খালি মান ফেরত এলে সার্ভারের আসল মান-ই থাকবে (কখনো ওভাররাইট নয়)
+          return `\`${c}\` = IF(VALUES(\`${c}\`) IN ('[hidden]', ''), \`${c}\`, IF(VALUES(\`updatedAt\`) >= \`updatedAt\`, VALUES(\`${c}\`), \`${c}\`))`;
         }
         return `\`${c}\` = IF(VALUES(\`updatedAt\`) >= \`updatedAt\`, VALUES(\`${c}\`), \`${c}\`)`;
       }).join(', ');

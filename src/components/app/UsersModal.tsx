@@ -11,7 +11,7 @@ import { useMemo, useState } from 'react';
 import Modal from './Modal';
 import { db, dirty } from '@/lib/dexie/db';
 import { useUIStore } from '@/lib/uiStore';
-import { audit, useCan } from '@/lib/authClient';
+import { audit, useCan, useAuthStore } from '@/lib/authClient';
 import { ROLES, ROLE_LABELS, type Role } from '@/lib/permissions';
 import { fmtDateSafe, genId } from '@/lib/format';
 import { useLiveQuery } from 'dexie-react-hooks';
@@ -83,6 +83,10 @@ export default function UsersModal() {
   }
 
   async function toggleActive(u: UserRec) {
+    if (u.id === useAuthStore.getState().user?.userId) {
+      showToast('নিজের অ্যাকাউন্ট নিষ্ক্রিয় করা যায় না!', 'error');
+      return;
+    }
     const rec = dirty({ ...u, isActive: !u.isActive });
     await db.users.put(rec);
     await audit('update', 'User', u.id, { before: { isActive: u.isActive }, after: { isActive: rec.isActive } });
@@ -101,6 +105,10 @@ export default function UsersModal() {
   }
 
   async function removeUser(u: UserRec) {
+    if (u.id === useAuthStore.getState().user?.userId) {
+      showToast('নিজের অ্যাকাউন্ট ডিলিট করা যায় না!', 'error');
+      return;
+    }
     if (!confirm(`${u.name} (${u.username}) — ডিলিট করতে চান? হিস্ট্রি থাকবে, লগইন বন্ধ হবে।`)) return;
     const rec = dirty({ ...u, deleted: 1, isActive: false });
     await db.users.put(rec);

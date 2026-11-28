@@ -121,7 +121,9 @@ export async function verifyAuth(req: Request, opts: VerifyOpts = {}): Promise<A
   const userId = (req.headers.get('x-user-id') || '').trim();
   const userToken = (req.headers.get('x-user-token') || '').trim();
 
-  const usersTotal = await prisma.user.count({ where: { deletedAt: null } });
+  // বুটস্ট্র্যাপ-গেট: ইতিহাসে কোনো ইউজার-রো থাকলেই (সফট-ডিলিটেডসহ!) বন্ধ —
+  // শেষ ইউজার ডিলিট করে “খালি পৃথিবী” নিয়ে অ্যানোনিমাস takeover আটকায়
+  const usersTotal = await prisma.user.count();
 
   // ---------- ইউজার-টোকেন আগে যাচাই (ডিভাইস রি-বাইন্ডের ভিত্তি) ----------
   let user: AuthContext['user'] = null;
@@ -189,11 +191,15 @@ export async function verifyAuth(req: Request, opts: VerifyOpts = {}): Promise<A
 }
 
 /** রেট লিমিট + যাচাই একসাথে — প্রতিটি সংবেদনশীল রুটের জন্য
- *  রেট-লিমিট কী: IP + deviceId মিলিয়ে (ডিভাইস-আইডি ঘুরিয়ে বাইপাস আটকাতে IP-ও কী-তে) */
+ *  দুই স্তরের কী: প্রতি-IP সিলিং (৩০০/মিনিট — ডিভাইস-আইডি ঘুরিয়ে বাইপাস আটকায়)
+ *  + প্রতি IP:ডিভাইস (৬০/মিনিট) */
 export async function guard(req: Request, opts: VerifyOpts = {}): Promise<AuthContext> {
+  const ip = clientIp(req);
+  if (rateLimited(`ip:${ip}`, 300)) {
+    throw new AuthError('অনেক বেশি রিকোয়েস্ট — এক মিনিট পরে চেষ্টা করুন / Too many requests', 429, 'RATE');
+  }
   const deviceId = (req.headers.get('x-device-id') || '').trim() || 'no-device';
-  const key = `${clientIp(req)}:${deviceId}`;
-  if (rateLimited(key)) {
+  if (rateLimited(`${ip}:${deviceId}`)) {
     throw new AuthError('অনেক বেশি রিকোয়েস্ট — এক মিনিট পরে চেষ্টা করুন / Too many requests', 429, 'RATE');
   }
   return verifyAuth(req, opts);

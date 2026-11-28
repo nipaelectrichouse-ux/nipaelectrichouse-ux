@@ -309,9 +309,9 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
 }));
 
 /** লগইনের পর ইউজার-রেকর্ড Dexie-তে আনা নিশ্চিত (পরের অফলাইন লগইনের জন্য)
- *  নোট: synced:1 দিয়ে রাখা হয় — নইলে রেকর্ড চিরকাল "pending push" হয়ে
- *  প্রতি সিঙ্কে রি-পুশ হত (স্টাফে 403-স্টাক + মালিক ডিভাইস থেকে অন্যদের
- *  টোকেন ওভাররাইটের বাগ)। */
+ *  নিয়ম (mergeServer-এর মতো LWW): লোকালে ডার্টি (synced:0) রেকর্ড থাকলে
+ *  সেটি ওভাররাইট হয় না — নইলে অফলাইন পাসওয়ার্ড-রিসেট চুপচাপ হারাত।
+ *  synced:1 দিয়ে রাখা হয় — চিরকাল "pending push" বাগ এড়াতে। */
 async function syncUserIntoDexie(userId: string): Promise<void> {
   try {
     const res = await fetch(apiUrl('/api/sync'), {
@@ -322,12 +322,11 @@ async function syncUserIntoDexie(userId: string): Promise<void> {
     const j = (await res.json()) as { ok?: boolean; data?: { users?: UserRec[] } };
     if (j.ok && j.data?.users) {
       const users = j.data.users.filter(u => !u.deleted);
-      // synced:1 + ডেল্টেড-নরমালাইজ — চিরকাল-ডার্টি বাগ এড়াতে
-      await db.users.bulkPut(users.map(u => ({
-        ...u,
-        synced: 1 as const,
-        deleted: 0 as const,
-      })));
+      for (const u of users) {
+        const local = await db.users.get(u.id);
+        if (local && local.synced === 0) continue; // লোকাল পরিবর্তন এখনো push হয়নি — রেখে দাও
+        await db.users.put({ ...u, synced: 1, deleted: 0 });
+      }
       const me = users.find(u => u.id === userId);
       const s = loadSession();
       if (s && me?.userToken && me.userToken !== '[hidden]') { s.userToken = me.userToken; saveSession(s); }
