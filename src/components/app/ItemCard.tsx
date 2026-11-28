@@ -54,7 +54,7 @@ export default function ItemCard({ item, map }: { item: ItemRec; map: CatMap }) 
   async function toggleShortage() {
     const rec = dirty({ ...item, isShortage: !item.isShortage });
     await db.items.put(rec);
-    showToast('অর্ডার লিস্ট আপডেট হয়েছে');
+    showToast(rec.isShortage ? `🛒 অর্ডার লিস্টে যুক্ত: ${item.nameBn}` : `অর্ডার লিস্ট থেকে বাদ: ${item.nameBn}`);
   }
 
   async function cloneItem() {
@@ -78,16 +78,22 @@ export default function ItemCard({ item, map }: { item: ItemRec; map: CatMap }) 
   const result = (parseFloat(qty) || 0) * (opt ? opt.rate : 0);
 
   function addToMemo() {
-    const q = parseFloat(qty) || 0;
-    if (!opt || q <= 0) return;
+    if (!opt) return;
+    // পরিমাণ খালি থাকলে ডিফল্ট ১ — ছাড়া ক্লিক করলেও কার্টে যাবে
+    const q = qty.trim() === '' ? 1 : (parseFloat(qty) || 0);
+    if (q <= 0) {
+      showToast('পরিমাণ সঠিক নয় — ০-এর বেশি দিন', 'error');
+      return;
+    }
     actions.addToActiveDraft({
+      itemId: item.id, categoryId: item.categoryId,
       name, qty: q, unit: opt.unit, rate: opt.rate,
       total: Math.round(q * opt.rate * 100) / 100,
     });
     setQty('');
   }
   function quickReturn() {
-    const q = parseFloat(qty) || 0;
+    const q = qty.trim() === '' ? 1 : (parseFloat(qty) || 0);
     const o = opt;
     if (!o) return;
     actions.addReturnItem({
@@ -97,7 +103,7 @@ export default function ItemCard({ item, map }: { item: ItemRec; map: CatMap }) 
     setQty('');
   }
   function pickExchange() {
-    const q = parseFloat(qty) || 0;
+    const q = qty.trim() === '' ? 1 : (parseFloat(qty) || 0);
     const o = opt;
     if (!o) return;
     actions.addExchangeItem({
@@ -149,6 +155,11 @@ export default function ItemCard({ item, map }: { item: ItemRec; map: CatMap }) 
           </div>
 
           {item.notes && <div className="item-note-inline">📝 {item.notes}</div>}
+          {item.wholesaleRate <= 0 && (
+            <div style={{ marginTop: 4, display: 'inline-block', background: '#fef2f2', color: '#b91c1c', border: '1px solid #fecdd3', borderRadius: 6, padding: '2px 7px', fontSize: 10.5, fontWeight: 700 }}>
+              ⚠️ রেট সেট করা হয়নি — ✏️ দিয়ে দাম দিন
+            </div>
+          )}
         </div>
       </div>
 

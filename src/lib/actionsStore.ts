@@ -97,7 +97,12 @@ export const useActionsStore = create<ActionsStore>((set, get) => ({
     const { drafts, activeDraftIndex } = get();
     set({
       drafts: touch(drafts, activeDraftIndex, (d) => {
-        const existing = d.items.find(x => x.name === item.name && x.unit === item.unit && x.rate === item.rate);
+        // মার্জ-কী: একই আইটেম(id) + একই ইউনিট + একই রেট হলে মাত্রা বাড়ে —
+        // ভিন্ন আইটেম (একই নাম, ভিন্ন ক্যাটাগরি) আলাদা সারিতে থাকে।
+        // পুরনো সেভ-ড্রাফটে itemId না থাকলে নাম+রেট দিয়ে ফলব্যাক।
+        const key = (x: MemoItem) => `${x.itemId ?? ('legacy:' + x.name)}|${x.unit}|${x.rate}`;
+        const incoming = `${item.itemId ?? ('legacy:' + item.name)}|${item.unit}|${item.rate}`;
+        const existing = d.items.find(x => key(x) === incoming);
         if (existing) {
           existing.qty = Math.round((existing.qty + item.qty) * 100) / 100;
           existing.total = Math.round(existing.qty * existing.rate * 100) / 100;
@@ -108,7 +113,7 @@ export const useActionsStore = create<ActionsStore>((set, get) => ({
     });
     get().persist();
     const d = get().drafts[get().activeDraftIndex];
-    useUIStore.getState().showToast(`✓ ${d.label} — ${item.name} (${item.unit})`);
+    useUIStore.getState().showToast(`✓ ${d.label} — ${item.name} ×${item.qty} (${item.unit})`);
   },
 
   updateDraftItemQty: (row, qty) => {

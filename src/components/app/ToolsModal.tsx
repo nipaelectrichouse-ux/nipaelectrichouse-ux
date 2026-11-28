@@ -167,8 +167,14 @@ export default function ToolsModal() {
   }
 
   function saveApiBase() {
-    setApiBaseOverride(apiBase || null);
-    showToast(apiBase ? `সার্ভার URL সেট হলো: ${apiBase}` : 'সার্ভার URL রিসেট (same-origin)');
+    const v = (apiBase || '').trim();
+    // শুধু বৈধ http(s) URL নেবে — অন্য কিছু লিখলে রিজেক্ট
+    if (v && !/^https?:\/\//[i].test(v)) {
+      showToast('ভুল! শুধু ওয়েব ঠিকানা দিন — যেমন: https://nipaelectrichouse-ux.vercel.app', 'error');
+      return;
+    }
+    setApiBaseOverride(v || null);
+    showToast(v ? `সার্ভার URL সেট হলো: ${v}` : 'সার্ভার URL রিসেট (ডিফল্ট)');
     setTimeout(() => location.reload(), 700);
   }
 
@@ -262,10 +268,18 @@ export default function ToolsModal() {
       <div style={{ border: '1px dashed #cbd5e1', borderRadius: 10, padding: 10 }}>
         <div style={{ fontSize: 12.5, fontWeight: 800, marginBottom: 6 }}>🌐 লাইভ ব্যাকএন্ড সার্ভার URL (APK)</div>
         <div style={{ fontSize: 11.5, color: '#64748b', marginBottom: 6 }}>
-          বর্তমান: <code>{getApiBase() || '(same-origin)'}</code> — Vercel-এ ডিপ্লয় করা API-এর ঠিকানা দিন।
+          বর্তমান: <code style={{ wordBreak: 'break-all' }}>{getApiBase() || '(same-origin — ওয়েব সংস্করণ)'}</code>
         </div>
         <div className="form-group">
-          <input className="form-control" placeholder="https://your-app.vercel.app" defaultValue={getApiBaseOverride() || ''} onChange={(e) => setApiBase(e.target.value)} />
+          <input
+            className="form-control"
+            placeholder="https://nipaelectrichouse-ux.vercel.app"
+            defaultValue={getApiBaseOverride() || ''}
+            onChange={(e) => setApiBase(e.target.value)}
+          />
+        </div>
+        <div style={{ fontSize: 11, color: '#64748b', marginBottom: 6 }}>
+          ℹ️ শুধু সম্পূর্ণ ঠিকানা লিখুন — কিছু যোগ করতে হবে না। APK-তে সাধারণত এটি আগেই সেট করা থাকে।
         </div>
         <button type="button" className="btn-submit" style={{ background: '#0284c7' }} onClick={saveApiBase}>💾 সার্ভার URL সেট করুন</button>
       </div>

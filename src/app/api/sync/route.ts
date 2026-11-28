@@ -1,6 +1,7 @@
 // ============================================================
 // POST /api/sync — অটো-সিঙ্ক হার্ট
 // ১. ক্লায়েন্টের synced:false রেকর্ড (পরিবর্তন) TiDB MySQL-এ upsert
+//    — সমান্তরাল (প্যারালেল) ব্যাচে, তাই ১২৭ রেকর্ডেও কয়েক সেকেন্ড
 // ২. পুরো সার্ভার স্টেট রিটার্ন করে (ক্লায়েন্ট মার্জ করে)
 // ============================================================
 import { db as prisma } from '@/lib/db';
@@ -21,6 +22,13 @@ interface SyncBody {
   };
 }
 
+/** সমান্তরাল ব্যাচ রানার — প্রতি ব্যাচে LIMIT-টা করে একসাথে চালায় */
+async function runBatched<T>(recs: T[], limit: number, fn: (r: T) => Promise<unknown>): Promise<void> {
+  for (let i = 0; i < recs.length; i += limit) {
+    await Promise.all(recs.slice(i, i + limit).map(fn));
+  }
+}
+
 function num(v: unknown, d = 0): number {
   const n = typeof v === 'number' ? v : parseFloat(String(v ?? ''));
   return isNaN(n) ? d : n;
@@ -36,6 +44,9 @@ function dateOrNull(v: unknown): Date | null {
   return isNaN(t) ? null : new Date(t);
 }
 
+// প্রতি টেবিলে একসাথে কতটা upsert — TiDB সার্ভারলেস সহজেই সামলায়
+const BATCH = 12;
+
 export async function POST(req: Request): Promise<Response> {
   let body: SyncBody;
   try { body = await req.json(); } catch {
@@ -46,7 +57,7 @@ export async function POST(req: Request): Promise<Response> {
 
   try {
     // ---------- categories ----------
-    for (const r of ch.categories || []) {
+    await runBatched(ch.categories || [], BATCH, async (r) => {
       const deleted = !!r.deleted;
       const data = {
         parentId: nullableStr(r.parentId), nameBn: str(r.nameBn), nameEn: str(r.nameEn),
@@ -56,10 +67,10 @@ export async function POST(req: Request): Promise<Response> {
       };
       await prisma.category.upsert({ where: { id: r.id }, create: { id: r.id, createdAt: dateOf(r.createdAt ?? r.updatedAt), ...data }, update: data });
       applied.categories++;
-    }
+    });
 
     // ---------- items ----------
-    for (const r of ch.items || []) {
+    await runBatched(ch.items || [], BATCH, async (r) => {
       const deleted = !!r.deleted;
       const data = {
         categoryId: nullableStr(r.categoryId), nameBn: str(r.nameBn), nameEn: str(r.nameEn),
@@ -73,10 +84,10 @@ export async function POST(req: Request): Promise<Response> {
       };
       await prisma.item.upsert({ where: { id: r.id }, create: { id: r.id, createdAt: dateOf(r.createdAt ?? r.updatedAt), ...data }, update: data });
       applied.items++;
-    }
+    });
 
     // ---------- customers ----------
-    for (const r of ch.customers || []) {
+    await runBatched(ch.customers || [], BATCH, async (r) => {
       const deleted = !!r.deleted;
       const data = {
         name: str(r.name), phone: str(r.phone), address: str(r.address),
@@ -86,10 +97,10 @@ export async function POST(req: Request): Promise<Response> {
       };
       await prisma.customer.upsert({ where: { id: r.id }, create: { id: r.id, createdAt: dateOf(r.createdAt ?? r.updatedAt), ...data }, update: data });
       applied.customers++;
-    }
+    });
 
     // ---------- dues (বাকি খাতা / মেমো) ----------
-    for (const r of ch.dues || []) {
+    await runBatched(ch.dues || [], BATCH, async (r) => {
       const deleted = !!r.deleted;
       const data = {
         customerId: nullableStr(r.customerId), customerName: str(r.customerName),
@@ -102,10 +113,10 @@ export async function POST(req: Request): Promise<Response> {
       };
       await prisma.dueLedger.upsert({ where: { id: r.id }, create: { id: r.id, createdAt: dateOf(r.createdAt ?? r.updatedAt), ...data }, update: data });
       applied.dues++;
-    }
+    });
 
     // ---------- returns (রিটার্ন/এক্সচেঞ্জ) ----------
-    for (const r of ch.returns || []) {
+    await runBatched(ch.returns || [], BATCH, async (r) => {
       const deleted = !!r.deleted;
       const data = {
         customerId: nullableStr(r.customerId), customerName: str(r.customerName),
@@ -119,7 +130,7 @@ export async function POST(req: Request): Promise<Response> {
       };
       await prisma.returnsLog.upsert({ where: { id: r.id }, create: { id: r.id, createdAt: dateOf(r.createdAt ?? r.updatedAt), ...data }, update: data });
       applied.returns++;
-    }
+    });
 
     // ---------- সার্ভার স্টেট (pull) ----------
     const [categories, items, customers, dues, returns] = await Promise.all([

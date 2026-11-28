@@ -6,8 +6,9 @@ import { useMemo, useState } from 'react';
 import { db, dirty } from '@/lib/dexie/db';
 import { useUIStore } from '@/lib/uiStore';
 import { useActionsStore } from '@/lib/actionsStore';
-import { useItems, useCustomers } from '@/hooks/useAppData';
+import { useItems, useCustomers, useCategories } from '@/hooks/useAppData';
 import { computeRates, unitOptions } from '@/lib/rateMath';
+import { buildCatMap, getFullPath } from '@/lib/categoryUtils';
 import { buildMemoPrintHtml, triggerPrintHtml } from '@/lib/print';
 import { genId, money, todayStr } from '@/lib/format';
 import type { ItemRec } from '@/lib/types';
@@ -17,6 +18,8 @@ export default function MemoWorkspace() {
   const actions = useActionsStore();
   const items = useItems();
   const customers = useCustomers();
+  const categories = useCategories();
+  const catMap = useMemo(() => buildCatMap(categories), [categories]);
 
   const [quickQuery, setQuickQuery] = useState('');
   const [custQuery, setcustQuery] = useState('');
@@ -58,6 +61,7 @@ export default function MemoWorkspace() {
 
   function addToDraft(item: ItemRec, unit: string, rate: number) {
     actions.addToActiveDraft({
+      itemId: item.id, categoryId: item.categoryId,
       name: lang === 'bn' ? item.nameBn : item.nameEn, qty: 1, unit, rate,
       total: Math.round(rate * 100) / 100,
     });
@@ -244,9 +248,20 @@ export default function MemoWorkspace() {
                     </td>
                   </tr>
                 )}
-                {d.items.map((m, row) => (
-                  <tr key={`${m.name}-${m.unit}-${m.rate}-${row}`}>
-                    <td>{m.name}</td>
+                {d.items.map((m, row) => {
+                  const catLabel = m.categoryId ? getFullPath(m.categoryId, catMap, 'bn') : '';
+                  const sameNameCount = d.items.filter(x => x.name === m.name).length;
+                  return (
+                    <tr key={`${m.itemId || m.name}-${m.unit}-${m.rate}-${row}`}>
+                      <td>
+                        {m.name}
+                        {catLabel && sameNameCount > 1 && (
+                          <div style={{ fontSize: 10.5, color: '#64748b', fontWeight: 600 }}>📁 {catLabel}</div>
+                        )}
+                        {m.rate <= 0 && (
+                          <div style={{ fontSize: 10.5, color: '#b91c1c', fontWeight: 600 }}>রেট সেট নেই — ৳0</div>
+                        )}
+                      </td>
                     <td>
                       <button type="button" className="qty-ctrl-btn" onClick={() => actions.updateDraftItemQty(row, m.qty - 1)} aria-label="কমান">−</button>
                       {' '}
@@ -262,7 +277,8 @@ export default function MemoWorkspace() {
                     <td>৳{m.total.toFixed(2)}</td>
                     <td><button type="button" className="memo-item-x" onClick={() => actions.removeDraftItem(row)} aria-label="সরান">✕</button></td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

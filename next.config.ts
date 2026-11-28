@@ -12,6 +12,7 @@ const isExport = process.env.NEXT_EXPORT === "1";
 const nextConfig: NextConfig = {
   output: isExport ? "export" : process.env.VERCEL ? undefined : "standalone",
   images: { unoptimized: true }, // অফলাইন APK-তে next/image অপ্টিমাইজার লাগে না
+  devIndicators: false, // dev-overlay ক্লিক ব্লক করে — অফ
   typescript: {
     ignoreBuildErrors: true,
   },
