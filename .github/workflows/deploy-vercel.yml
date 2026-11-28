@@ -1,0 +1,65 @@
+# ============================================================
+# 🌐 ওয়েব সংস্করণ অটো-ডিপ্লয় (Vercel)
+# ------------------------------------------------------------
+# একবার সেটআপ করলে git push করলেই ওয়েব (https://nipaelectrichouse-ux.vercel.app)
+# অটো আপডেট হবে — APK-র পাশাপাশি।
+#
+# 🔑 একবারের জন্য এই সিক্রেটটা দিন (৩ মিনিট):
+#   ১. vercel.com-এ লগইন করুন (যে অ্যাকাউন্টে nipaelectrichouse-ux প্রজেক্ট আছে)
+#   ২. Settings → Tokens → Create (Account scope) → টোকেন কপি করুন
+#   ৩. GitHub → এই রিপো → Settings → Secrets and variables → Actions
+#      → New repository secret → নাম: VERCEL_TOKEN → ভ্যালু: (টোকেন)
+#   ব্যস! পরের push থেকে ওয়েব নিজে নিজেই আপডেট হবে।
+# ============================================================
+name: Deploy Web to Vercel
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    name: Deploy to Vercel (production)
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📥 Checkout
+        uses: actions/checkout@v4
+
+      - name: 🟢 Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 🥟 Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: 🔑 Check VERCEL_TOKEN exists
+        id: has_token
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          if [ -n "$VERCEL_TOKEN" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            echo "✓ VERCEL_TOKEN secret found — ওয়েব ডিপ্লয় হবে"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "⚠ VERCEL_TOKEN সিক্রেট সেট করা নেই — ওয়েব ডিপ্লয় স্কিপ।"
+            echo "  (GitHub → Settings → Secrets → Actions → VERCEL_TOKEN যোগ করুন)"
+          fi
+
+      - name: 📦 Install dependencies
+        if: steps.has_token.outputs.configured == 'true'
+        run: bun install
+
+      - name: 🔗 Link existing Vercel project
+        if: steps.has_token.outputs.configured == 'true'
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: npx vercel link --project=nipaelectrichouse-ux --yes --token "$VERCEL_TOKEN"
+
+      - name: 🚀 Deploy (production)
+        if: steps.has_token.outputs.configured == 'true'
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: npx vercel deploy --prod --yes --token "$VERCEL_TOKEN"

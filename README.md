@@ -110,3 +110,15 @@ npm run apk:build   # = static build + cap sync + gradlew assembleDebug
 - সব key ব্যাকএন্ড `process.env` থেকে পড়ে — ফ্রন্টএন্ড বান্ডেলে **নেই**
 - ডিফল্ট পিন `1234`
 - PIN গেইট, ড্রাফট, UI-state — সব localStorage/sessionStorage-এ টিকে থাকে (অফলাইন)
+
+## 🌐 ওয়েব অটো-ডিপ্লয় (একবার সেটআপ — ৩ মিনিট)
+
+গিটহাবে push করলেই APK-র পাশাপাশি **ওয়েব ভার্সনও** (nipaelectrichouse-ux.vercel.app) অটো আপডেট হবে — শুধু একটা সিক্রেট যোগ করতে হবে:
+
+1. **vercel.com**-এ লগইন করুন (যে অ্যাকাউন্টে nipaelectrichouse-ux প্রজেক্টটি আছে)
+2. **Settings → Tokens → Create** → Account scope → টোকেন কপি করুন
+3. GitHub-এ এই রিপো → **Settings → Secrets and variables → Actions → New repository secret**
+   - Name: `VERCEL_TOKEN`
+   - Secret: (টোকেন পেস্ট করুন)
+
+ব্যস! এরপর প্রতিটা push-এ `Deploy Web to Vercel` ওয়ার্কফ্লো চলবে।
