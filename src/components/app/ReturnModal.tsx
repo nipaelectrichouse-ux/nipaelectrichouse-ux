@@ -1,15 +1,17 @@
 'use client';
 
-// মাল ফেরত, বদল ও নষ্ট/ওয়ারেন্টি মডাল — PHP-র হুবহু পোর্ট
+// মাল ফেরত, বদল ও নষ্ট/ওয়ারেন্টি মোডাল — PHP-র হুবহু পোর্ট
 // এক্সচেঞ্জ-পিক-মোড: রেট খাতায় "+বদলে নিন" বাটন চালু করে বদলের মাল বাছাই
+// v2: প্রতিটি আইটেমের ক্যাটাগরি-পাথ দেখায় (১/২ সাদা বনাম ১/২ কালো পাইপ আলাদা বোঝা যায়)
 import { useMemo, useState } from 'react';
 import Modal from './Modal';
 import { db, dirty } from '@/lib/dexie/db';
-import { useCustomers, useDues, useReturns } from '@/hooks/useAppData';
+import { useCategories, useCustomers, useDues, useReturns } from '@/hooks/useAppData';
 import { useUIStore } from '@/lib/uiStore';
 import { useActionsStore } from '@/lib/actionsStore';
-import { genId } from '@/lib/format';
-import type { CustomerRec } from '@/lib/types';
+import { buildCatMap, getFullPath } from '@/lib/categoryUtils';
+import { genId, fmtDateSafe } from '@/lib/format';
+import type { CustomerRec, ExchangeItem } from '@/lib/types';
 
 export default function ReturnModal() {
   const { openModal, setOpenModal, showToast } = useUIStore();
@@ -17,6 +19,8 @@ export default function ReturnModal() {
   const customers = useCustomers();
   const dues = useDues();
   const returns = useReturns();
+  const categories = useCategories();
+  const catMap = useMemo(() => buildCatMap(categories), [categories]);
 
   const actions = useActionsStore();
   const { returnItems, exchangeItems, returnCustId, returnCustName, returnCustPhone } = actions;
@@ -48,14 +52,22 @@ export default function ReturnModal() {
   const exchangedTotal = exchangeItems.reduce((s, i) => s + i.total, 0);
   const net = Math.round((exchangedTotal - returnedTotal) * 100) / 100;
 
+  /** ক্যাটাগরি-পাথ ব্যাজ (একই নামের আলাদা আইটেম আলাদা করে দেখাতে) */
+  const catBadge = (it: { categoryId?: string | null }): string => {
+    if (!it.categoryId) return '';
+    return getFullPath(it.categoryId, catMap, 'bn');
+  };
+  /** একই নামের একাধিক সারি আছে কি না — থাকলে ক্যাটাগরি দেখানো জরুরি */
+  const hasDupNames = (list: { name: string }[]) => list.some((x, i) => list.findIndex(y => y.name === x.name) !== i);
+
   function pickCustomer(c: CustomerRec) {
     setPickedCustId(c.id);
     actions.setReturnCustomer(c.id, c.name, c.phone);
     setCustQuery('');
   }
 
-  function returnMemoItem(name: string, unit: string, rate: number, qty: number) {
-    actions.addReturnItem({ name, qty, unit, rate, total: Math.round(qty * rate * 100) / 100 });
+  function returnMemoItem(it: ExchangeItem) {
+    actions.addReturnItem(it);
   }
 
   async function saveReturnExchange() {
@@ -63,8 +75,11 @@ export default function ReturnModal() {
     if (!retDate) { showToast('ফেরতের তারিখ দিন!', 'error'); return; }
 
     const custName = returnCustName || pickedCust?.name || '';
-    const fmtList = (items: { name: string; qty: number; unit: string; rate: number }[]) =>
-      items.map(x => `${x.name} (${x.unit}) (${x.qty}×৳${x.rate})`).join(', ');
+    const fmtList = (items: ExchangeItem[]) =>
+      items.map(x => {
+        const cat = x.categoryId ? getFullPath(x.categoryId, catMap, 'bn') : '';
+        return `${x.name}${cat ? ` [${cat}]` : ''} (${x.unit}) (${x.qty}×৳${x.rate})`;
+      }).join(', ');
 
     let settledCash = 0;
     let settlementStatus = '';
@@ -166,16 +181,29 @@ export default function ReturnModal() {
           <div style={{ fontSize: 12.5, fontWeight: 800, marginBottom: 4 }}>📋 {pickedCust.name}-এর মেমো লিস্ট:</div>
           {custMemos.length === 0 && <div style={{ color: '#64748b', fontSize: 12 }}>কোনো মেমো পাওয়া যায়নি।</div>}
           {custMemos.map(m => {
-            const items: { name: string; qty: number; unit: string; rate: number }[] = m.memoJson ? JSON.parse(m.memoJson) : [];
+            const items: ExchangeItem[] = m.memoJson ? JSON.parse(m.memoJson) : [];
+            const dupNames = hasDupNames(items);
             return (
               <div key={m.id} className="cust-card" style={{ marginBottom: 6 }}>
-                <div style={{ fontSize: 11.5, color: '#64748b', marginBottom: 3 }}>মেমো #{m.id} — {m.entryDate || m.createdAt.slice(0, 10)}</div>
-                {items.map((it, i) => (
-                  <div key={i} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4, fontSize: 12.5, padding: '2px 0' }}>
-                    <span>{it.name} ({it.qty} {it.unit} × ৳{it.rate})</span>
-                    <button type="button" className="unit-add-btn" style={{ background: '#fff1f2', borderColor: '#fecdd3', color: '#9f1239' }} onClick={() => returnMemoItem(it.name, it.unit, it.rate, it.qty)}>🔄 ফেরত নিন</button>
-                  </div>
-                ))}
+                <div style={{ fontSize: 11.5, color: '#64748b', marginBottom: 3 }}>🧾 মেমো #{m.id} — {fmtDateSafe(m.entryDate || m.createdAt)}</div>
+                {items.length === 0 && <div style={{ fontSize: 11.5, color: '#94a3b8' }}>(মেমোতে আইটেম বিস্তারিত নেই)</div>}
+                {items.map((it, i) => {
+                  const cat = catBadge(it);
+                  return (
+                    <div key={`${it.itemId || it.name}-${i}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4, fontSize: 12.5, padding: '2px 0' }}>
+                      <span style={{ minWidth: 0 }}>
+                        {it.name} ({it.qty} {it.unit} × ৳{it.rate})
+                        {(dupNames || cat) && cat && (
+                          <small style={{ display: 'block', color: '#0f766e', fontWeight: 700, fontSize: 10.5 }}>📁 {cat}</small>
+                        )}
+                        {it.rate <= 0 && (
+                          <small style={{ display: 'block', color: '#b91c1c', fontWeight: 700, fontSize: 10.5 }}>⚠️ রেট সেট নেই — ৳০</small>
+                        )}
+                      </span>
+                      <button type="button" className="unit-add-btn" style={{ background: '#fff1f2', borderColor: '#fecdd3', color: '#9f1239', flexShrink: 0 }} onClick={() => returnMemoItem(it)}>🔄 ফেরত নিন</button>
+                    </div>
+                  );
+                })}
               </div>
             );
           })}
@@ -186,17 +214,24 @@ export default function ReturnModal() {
       <div className="ret-box">
         <div className="box-title">⬇️ ১. কাস্টমার যা ফেরত দিচ্ছে (Returned Items)</div>
         {returnItems.length === 0 && <div style={{ fontSize: 12, color: '#9f1239' }}>খালি — উপরে মেমো থেকে বা রেট খাতার &quot;🔄ফেরত&quot; বাটন থেকে যোগ করুন।</div>}
-        {returnItems.map((it, row) => (
-          <div className="ret-item-row" key={`${it.name}-${it.unit}-${row}`}>
-            <span>{it.name} <small>({it.unit})</small></span>
-            <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <button type="button" className="qty-ctrl-btn" onClick={() => actions.updateReturnItemQty(row, it.qty - 1)}>−</button>
-              <b>{it.qty}</b>
-              <button type="button" className="qty-ctrl-btn" onClick={() => actions.updateReturnItemQty(row, it.qty + 1)}>+</button>
-              <b style={{ marginLeft: 4 }}>৳{it.total.toFixed(2)}</b>
-            </span>
-          </div>
-        ))}
+        {returnItems.map((it, row) => {
+          const dup = hasDupNames(returnItems);
+          const cat = catBadge(it);
+          return (
+            <div className="ret-item-row" key={`${it.itemId || it.name}-${it.unit}-${row}`}>
+              <span style={{ minWidth: 0 }}>
+                {it.name} <small>({it.unit})</small>
+                {dup && cat && <small style={{ display: 'block', color: '#0f766e', fontWeight: 700, fontSize: 10.5 }}>📁 {cat}</small>}
+              </span>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                <button type="button" className="qty-ctrl-btn" onClick={() => actions.updateReturnItemQty(row, it.qty - 1)}>−</button>
+                <b>{it.qty}</b>
+                <button type="button" className="qty-ctrl-btn" onClick={() => actions.updateReturnItemQty(row, it.qty + 1)}>+</button>
+                <b style={{ marginLeft: 4 }}>৳{it.total.toFixed(2)}</b>
+              </span>
+            </div>
+          );
+        })}
         {returnItems.length > 0 && (
           <div style={{ textAlign: 'right', fontWeight: 800, fontSize: 13, color: '#9f1239', marginTop: 4 }}>
             মোট ফেরত: ৳{returnedTotal.toFixed(2)}
@@ -208,17 +243,24 @@ export default function ReturnModal() {
       <div className="exc-box">
         <div className="box-title">⬆️ ২. বদলে যা নতুন নিচ্ছে</div>
         {exchangeItems.length === 0 && <div style={{ fontSize: 12, color: '#166534' }}>খালি — নিচের বাটন চেপে রেট খাতা থেকে &quot;+বদলে নিন&quot; দিয়ে বাছাই করুন।</div>}
-        {exchangeItems.map((it, row) => (
-          <div className="ret-item-row" key={`${it.name}-${it.unit}-${row}`}>
-            <span>{it.name} <small>({it.unit})</small></span>
-            <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <button type="button" className="qty-ctrl-btn" onClick={() => actions.updateExchangeItemQty(row, it.qty - 1)}>−</button>
-              <b>{it.qty}</b>
-              <button type="button" className="qty-ctrl-btn" onClick={() => actions.updateExchangeItemQty(row, it.qty + 1)}>+</button>
-              <b style={{ marginLeft: 4 }}>৳{it.total.toFixed(2)}</b>
-            </span>
-          </div>
-        ))}
+        {exchangeItems.map((it, row) => {
+          const dup = hasDupNames(exchangeItems);
+          const cat = catBadge(it);
+          return (
+            <div className="ret-item-row" key={`${it.itemId || it.name}-${it.unit}-${row}`}>
+              <span style={{ minWidth: 0 }}>
+                {it.name} <small>({it.unit})</small>
+                {dup && cat && <small style={{ display: 'block', color: '#0f766e', fontWeight: 700, fontSize: 10.5 }}>📁 {cat}</small>}
+              </span>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                <button type="button" className="qty-ctrl-btn" onClick={() => actions.updateExchangeItemQty(row, it.qty - 1)}>−</button>
+                <b>{it.qty}</b>
+                <button type="button" className="qty-ctrl-btn" onClick={() => actions.updateExchangeItemQty(row, it.qty + 1)}>+</button>
+                <b style={{ marginLeft: 4 }}>৳{it.total.toFixed(2)}</b>
+              </span>
+            </div>
+          );
+        })}
         {exchangeItems.length > 0 && (
           <div style={{ textAlign: 'right', fontWeight: 800, fontSize: 13, color: '#166534', marginTop: 4 }}>
             মোট নেওয়া: ৳{exchangedTotal.toFixed(2)}
@@ -292,7 +334,7 @@ export default function ReturnModal() {
               <span>{r.returnCondition === 'defective' ? '⚠️ নষ্ট/ওয়ারেন্টি' : '✅ ভালো ফেরত'}</span>
             </div>
             <div style={{ fontSize: 11.5, color: '#64748b', margin: '3px 0' }}>
-              {new Date(r.createdAt).toLocaleString('en-GB')}
+              📅 {fmtDateSafe(r.createdAt)}
             </div>
             <div>⬇️ ফেরত: {r.returnedItems} <b>(৳{r.returnedTotal.toFixed(2)})</b></div>
             {r.exchangedItems && <div>⬆️ নিয়েছে: {r.exchangedItems} <b>(৳{r.exchangedTotal.toFixed(2)})</b></div>}

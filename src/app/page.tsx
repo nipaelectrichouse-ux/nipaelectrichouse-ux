@@ -18,6 +18,7 @@ import CategoryModal from '@/components/app/CategoryModal';
 import ToolsModal from '@/components/app/ToolsModal';
 import ItemFormModal from '@/components/app/ItemFormModal';
 import PhotoModal from '@/components/app/PhotoModal';
+import OrderListModal from '@/components/app/OrderListModal';
 import { ensureSeeded } from '@/lib/dexie/bootstrap';
 import { startSyncEngine } from '@/lib/dexie/sync';
 import { useUIStore } from '@/lib/uiStore';
@@ -102,22 +103,34 @@ export default function Page() {
 
   return (
     <>
+      {/* গ্লোবাল টোস্ট — সব পেজ/মোডালের উপরে দেখা যায় */}
+      {toast && (
+        <div className={`toast-global ${toast.type === 'error' ? 'toast-error' : 'toast-success'}`} role="status">
+          {toast.msg}
+        </div>
+      )}
+
       <div id="mainRateKhataWrapper">
         <AppHeader itemCount={visibleItems.length} />
         <CategoryTabs categories={categories} />
-
-        {toast && (
-          <div className={`alert ${toast.type === 'error' ? 'alert-error' : 'alert-success'}`} role="status">
-            {toast.msg}
-          </div>
-        )}
 
         <div className="items-list">
           {visibleItems.length === 0 && (
             <div className="empty-state">
               <div className="big">📦</div>
-              এখনো কোনো আইটেম যোগ করা হয়নি! / সার্চ বা ফিল্টারে কিছু পাওয়া যায়নি।
-              <div style={{ marginTop: 6, fontSize: 12 }}>উপরের &quot;+ নতুন&quot; বাটনে ক্লিক করে আপনার দোকানের মাল যোগ করুন।</div>
+              {items.length === 0 ? (
+                <>
+                  এখনো কোনো আইটেম যোগ করা হয়নি!
+                  <div style={{ marginTop: 6, fontSize: 12 }}>উপরের &quot;+ নতুন&quot; বাটনে ক্লিক করে আপনার দোকানের মাল যোগ করুন।</div>
+                </>
+              ) : (
+                <>
+                  এই ফিল্টারে কোনো আইটেম পাওয়া যায়নি।
+                  <div style={{ marginTop: 6, fontSize: 12 }}>
+                    সার্চ বা ক্যাটাগরি বদলে দেখুন — মোট {items.length} টি আইটেম রেট খাতায় আছে।
+                  </div>
+                </>
+              )}
             </div>
           )}
           {visibleItems.map((it) => <ItemCard key={it.id} item={it} map={map} />)}
@@ -153,6 +166,7 @@ export default function Page() {
       <CategoryModal />
       <ToolsModal />
       <PhotoModal />
+      <OrderListModal />
 
       {/* ইউনিভার্সাল প্রিন্ট এরিয়া */}
       <div id="universalPrintArea" />

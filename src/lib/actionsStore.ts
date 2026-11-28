@@ -27,6 +27,7 @@ interface ActionsStore {
   syncDraftMeta: (patch: Partial<MemoDraft>) => void;
   addToActiveDraft: (item: MemoItem) => void;
   updateDraftItemQty: (row: number, qty: number) => void;
+  updateDraftItemRate: (row: number, rate: number) => void;
   removeDraftItem: (row: number) => void;
   clearActiveDraftCart: () => void;
   removeActiveDraftAfterSave: () => void;
@@ -97,7 +98,12 @@ export const useActionsStore = create<ActionsStore>((set, get) => ({
     const { drafts, activeDraftIndex } = get();
     set({
       drafts: touch(drafts, activeDraftIndex, (d) => {
-        const existing = d.items.find(x => x.name === item.name && x.unit === item.unit && x.rate === item.rate);
+        // মার্জ-কী: একই আইটেম(id) + একই ইউনিট + একই রেট হলে মাত্রা বাড়ে —
+        // ভিন্ন আইটেম (একই নাম, ভিন্ন ক্যাটাগরি) আলাদা সারিতে থাকে।
+        // পুরনো সেভ-ড্রাফটে itemId না থাকলে নাম+রেট দিয়ে ফলব্যাক।
+        const key = (x: MemoItem) => `${x.itemId ?? ('legacy:' + x.name)}|${x.unit}|${x.rate}`;
+        const incoming = `${item.itemId ?? ('legacy:' + item.name)}|${item.unit}|${item.rate}`;
+        const existing = d.items.find(x => key(x) === incoming);
         if (existing) {
           existing.qty = Math.round((existing.qty + item.qty) * 100) / 100;
           existing.total = Math.round(existing.qty * existing.rate * 100) / 100;
@@ -108,7 +114,7 @@ export const useActionsStore = create<ActionsStore>((set, get) => ({
     });
     get().persist();
     const d = get().drafts[get().activeDraftIndex];
-    useUIStore.getState().showToast(`✓ ${d.label} — ${item.name} (${item.unit})`);
+    useUIStore.getState().showToast(`✓ ${d.label} — ${item.name} ×${item.qty} (${item.unit})`);
   },
 
   updateDraftItemQty: (row, qty) => {
@@ -120,6 +126,20 @@ export const useActionsStore = create<ActionsStore>((set, get) => ({
         if (!it) return;
         it.qty = qty;
         it.total = Math.round(qty * it.rate * 100) / 100;
+      }),
+    });
+    get().persist();
+  },
+
+  updateDraftItemRate: (row, rate) => {
+    const { drafts, activeDraftIndex } = get();
+    set({
+      drafts: touch(drafts, activeDraftIndex, (d) => {
+        const it = d.items[row];
+        if (!it) return;
+        const r = rate >= 0 ? rate : 0;
+        it.rate = Math.round(r * 100) / 100;
+        it.total = Math.round(it.qty * it.rate * 100) / 100;
       }),
     });
     get().persist();
@@ -151,15 +171,18 @@ export const useActionsStore = create<ActionsStore>((set, get) => ({
 
   addReturnItem: (it) => {
     const { returnItems } = get();
-    const existing = returnItems.find(x => x.name === it.name && x.unit === it.unit && x.rate === it.rate);
+    // মার্জ-কী: itemId-ভিত্তিক — একই নামের ভিন্ন আইটেম (১/২ সাদা / ১/২ কালো) আলাদা সারিতে থাকবে
+    const key = (x: ExchangeItem) => `${x.itemId ?? ('legacy:' + x.name)}|${x.unit}|${x.rate}`;
+    const incoming = `${it.itemId ?? ('legacy:' + it.name)}|${it.unit}|${it.rate}`;
+    const existing = returnItems.find(x => key(x) === incoming);
     if (existing) {
-      existing.qty += it.qty;
-      existing.total = existing.qty * existing.rate;
+      existing.qty = Math.round((existing.qty + it.qty) * 100) / 100;
+      existing.total = Math.round(existing.qty * existing.rate * 100) / 100;
       set({ returnItems: [...returnItems] });
     } else {
       set({ returnItems: [...returnItems, it] });
     }
-    useUIStore.getState().showToast(`🔄 ফেরত লিস্টে: ${it.name}`);
+    useUIStore.getState().showToast(`🔄 ফেরত লিস্টে: ${it.name} ×${it.qty}`);
   },
 
   updateReturnItemQty: (row, qty) => {
@@ -179,15 +202,18 @@ export const useActionsStore = create<ActionsStore>((set, get) => ({
 
   addExchangeItem: (it) => {
     const { exchangeItems } = get();
-    const existing = exchangeItems.find(x => x.name === it.name && x.unit === it.unit && x.rate === it.rate);
+    // মার্জ-কী: itemId-ভিত্তিক — একই নামের ভিন্ন আইটেম আলাদা সারিতে থাকবে
+    const key = (x: ExchangeItem) => `${x.itemId ?? ('legacy:' + x.name)}|${x.unit}|${x.rate}`;
+    const incoming = `${it.itemId ?? ('legacy:' + it.name)}|${it.unit}|${it.rate}`;
+    const existing = exchangeItems.find(x => key(x) === incoming);
     if (existing) {
-      existing.qty += it.qty;
-      existing.total = existing.qty * existing.rate;
+      existing.qty = Math.round((existing.qty + it.qty) * 100) / 100;
+      existing.total = Math.round(existing.qty * existing.rate * 100) / 100;
       set({ exchangeItems: [...exchangeItems] });
     } else {
       set({ exchangeItems: [...exchangeItems, it] });
     }
-    useUIStore.getState().showToast(`⬆️ বদলে নেওয়া: ${it.name} (${it.unit})`);
+    useUIStore.getState().showToast(`⬆️ বদলে নেওয়া: ${it.name} (${it.unit}) ×${it.qty}`);
   },
 
   updateExchangeItemQty: (row, qty) => {

@@ -7,7 +7,7 @@ import Modal from './Modal';
 import { db, dirty } from '@/lib/dexie/db';
 import { useCategories, useItems } from '@/hooks/useAppData';
 import { useUIStore } from '@/lib/uiStore';
-import { useSyncStore, syncNow } from '@/lib/dexie/sync';
+import { useSyncStore, syncNow, forceFullResync } from '@/lib/dexie/sync';
 import { getAllDescendantIds, buildCatMap } from '@/lib/categoryUtils';
 import { getApiBaseOverride, setApiBaseOverride } from '@/lib/localStore';
 import { getApiBase } from '@/lib/api';
@@ -167,8 +167,14 @@ export default function ToolsModal() {
   }
 
   function saveApiBase() {
-    setApiBaseOverride(apiBase || null);
-    showToast(apiBase ? `সার্ভার URL সেট হলো: ${apiBase}` : 'সার্ভার URL রিসেট (same-origin)');
+    const v = (apiBase || '').trim();
+    // শুধু বৈধ http(s) URL নেবে — অন্য কিছু লিখলে রিজেক্ট
+    if (v && !/^https?:\/\//i.test(v)) {
+      showToast('ভুল! শুধু ওয়েব ঠিকানা দিন — যেমন: https://nipaelectrichouse-ux.vercel.app', 'error');
+      return;
+    }
+    setApiBaseOverride(v || null);
+    showToast(v ? `সার্ভার URL সেট হলো: ${v}` : 'সার্ভার URL রিসেট (ডিফল্ট)');
     setTimeout(() => location.reload(), 700);
   }
 
@@ -178,12 +184,35 @@ export default function ToolsModal() {
       <div style={{ background: '#f0fdfa', border: '1px solid #99f6e4', borderRadius: 10, padding: 10, marginBottom: 10 }}>
         <div style={{ fontSize: 12.5, fontWeight: 800, color: '#115e59', marginBottom: 4 }}>⇅ ক্লাউড সিঙ্ক (TiDB MySQL)</div>
         <div style={{ fontSize: 12, color: '#334155', marginBottom: 6 }}>
-          স্টেট: <b>{sync.state}</b> | পেন্ডিং: <b>{sync.pendingCount}</b>
+          স্টেট: <b>{sync.state === 'error' ? '❌ এরর' : sync.state}</b> | পেন্ডিং: <b>{sync.pendingCount}</b>
           {sync.lastSyncAt ? <> | সর্বশেষ সিঙ্ক: <b>{new Date(sync.lastSyncAt).toLocaleTimeString('en-GB')}</b></> : null}
         </div>
-        <button type="button" className="btn-submit" style={{ margin: 0, background: '#0f766e' }} onClick={() => syncNow('tools')}>
-          🔄 এখনই সিঙ্ক করুন
-        </button>
+        {sync.lastError && (
+          <div style={{ background: '#fef2f2', border: '1px solid #fecdd3', color: '#991b1b', borderRadius: 8, padding: '6px 9px', fontSize: 11.5, fontWeight: 600, marginBottom: 6, wordBreak: 'break-word' }}>
+            ⚠️ কারণ: {sync.lastError}
+          </div>
+        )}
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+          <button type="button" className="btn-submit" style={{ margin: 0, background: '#0f766e' }} onClick={() => syncNow('tools')}>
+            🔄 এখনই সিঙ্ক করুন
+          </button>
+          <button
+            type="button"
+            className="btn-submit"
+            style={{ margin: 0, background: '#b45309' }}
+            onClick={() => {
+              if (!confirm('ফুল রি-সিঙ্ক: এই ফোনের সব ডাটা সার্ভারে আবার পাঠিয়ে সার্ভারের ভাঙা ডাটা ঠিক হবে। চালিয়ে যাবেন?')) return;
+              forceFullResync().then(() => {
+                showToast('✅ ফুল রি-সিঙ্ক সম্পন্ন — সার্ভারের ডাটা মেরামত হয়েছে');
+              }).catch(() => showToast('ফুল রি-সিঙ্ক ব্যর্থ — আবার চেষ্টা করুন', 'error'));
+            }}
+          >
+            🛠️ ফুল রি-সিঙ্ক (মেরামত)
+          </button>
+        </div>
+        <div style={{ fontSize: 10.5, color: '#64748b', marginTop: 6 }}>
+          ℹ️ সিঙ্ক এরর থাকলে “ফুল রি-সিঙ্ক” চালান — তারিখ/ডাটা ঠিক হয়ে যাবে।
+        </div>
       </div>
 
       {/* ব্যাচ খুচরা ডিসকাউন্ট */}
@@ -262,10 +291,18 @@ export default function ToolsModal() {
       <div style={{ border: '1px dashed #cbd5e1', borderRadius: 10, padding: 10 }}>
         <div style={{ fontSize: 12.5, fontWeight: 800, marginBottom: 6 }}>🌐 লাইভ ব্যাকএন্ড সার্ভার URL (APK)</div>
         <div style={{ fontSize: 11.5, color: '#64748b', marginBottom: 6 }}>
-          বর্তমান: <code>{getApiBase() || '(same-origin)'}</code> — Vercel-এ ডিপ্লয় করা API-এর ঠিকানা দিন।
+          বর্তমান: <code style={{ wordBreak: 'break-all' }}>{getApiBase() || '(same-origin — ওয়েব সংস্করণ)'}</code>
         </div>
         <div className="form-group">
-          <input className="form-control" placeholder="https://your-app.vercel.app" defaultValue={getApiBaseOverride() || ''} onChange={(e) => setApiBase(e.target.value)} />
+          <input
+            className="form-control"
+            placeholder="https://nipaelectrichouse-ux.vercel.app"
+            defaultValue={getApiBaseOverride() || ''}
+            onChange={(e) => setApiBase(e.target.value)}
+          />
+        </div>
+        <div style={{ fontSize: 11, color: '#64748b', marginBottom: 6 }}>
+          ℹ️ শুধু সম্পূর্ণ ঠিকানা লিখুন — কিছু যোগ করতে হবে না। APK-তে সাধারণত এটি আগেই সেট করা থাকে।
         </div>
         <button type="button" className="btn-submit" style={{ background: '#0284c7' }} onClick={saveApiBase}>💾 সার্ভার URL সেট করুন</button>
       </div>

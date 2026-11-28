@@ -6,17 +6,20 @@ import { useMemo, useState } from 'react';
 import { db, dirty } from '@/lib/dexie/db';
 import { useUIStore } from '@/lib/uiStore';
 import { useActionsStore } from '@/lib/actionsStore';
-import { useItems, useCustomers } from '@/hooks/useAppData';
+import { useItems, useCustomers, useCategories } from '@/hooks/useAppData';
 import { computeRates, unitOptions } from '@/lib/rateMath';
+import { buildCatMap, getFullPath } from '@/lib/categoryUtils';
 import { buildMemoPrintHtml, triggerPrintHtml } from '@/lib/print';
 import { genId, money, todayStr } from '@/lib/format';
 import type { ItemRec } from '@/lib/types';
 
 export default function MemoWorkspace() {
-  const { memoOpen, setMemoOpen, showToast, lang } = useUIStore();
+  const { memoOpen, setMemoOpen, showToast, lang, setEditingItem, setOpenModal } = useUIStore();
   const actions = useActionsStore();
   const items = useItems();
   const customers = useCustomers();
+  const categories = useCategories();
+  const catMap = useMemo(() => buildCatMap(categories), [categories]);
 
   const [quickQuery, setQuickQuery] = useState('');
   const [custQuery, setcustQuery] = useState('');
@@ -57,7 +60,10 @@ export default function MemoWorkspace() {
   }
 
   function addToDraft(item: ItemRec, unit: string, rate: number) {
+    // রেট ০ হলেও যাবে — মেমো টেবিলে সরাসরি দর এডিট করা যায় (⚠️ ব্যাজসহ)
+    if (rate <= 0) showToast(`⚠️ ${item.nameBn} — রেট সেট নেই, মেমোতে দর ঠিক করে নিন`, 'error');
     actions.addToActiveDraft({
+      itemId: item.id, categoryId: item.categoryId,
       name: lang === 'bn' ? item.nameBn : item.nameEn, qty: 1, unit, rate,
       total: Math.round(rate * 100) / 100,
     });
@@ -91,11 +97,17 @@ export default function MemoWorkspace() {
     const cname = (d.custName || '').trim();
     if (!cname) return alert('দয়া করে কাস্টমারের নাম লিখুন!');
 
+    // একই নামের একাধিক আইটেম থাকলে ক্যাটাগরি-লেবেল বসে — যেন ১/২ সাদা বনাম ১/২ কালো আলাদা বোঝা যায়
+    const nameCount = new Map<string, number>();
+    d.items.forEach(m => nameCount.set(m.name, (nameCount.get(m.name) || 0) + 1));
+
     let details = '';
     let totalAmount = 0;
     d.items.forEach((m, i) => {
       totalAmount += m.total;
-      details += `${i + 1}. ${m.name} (${m.qty} ${m.unit} × ৳${m.rate}) = ৳${m.total.toFixed(2)}\n`;
+      const catLabel = m.categoryId ? getFullPath(m.categoryId, catMap, 'bn') : '';
+      const showCat = catLabel && (nameCount.get(m.name) || 0) > 1;
+      details += `${i + 1}. ${m.name}${showCat ? ` [${catLabel}]` : ''} (${m.qty} ${m.unit} × ৳${m.rate}) = ৳${m.total.toFixed(2)}\n`;
     });
 
     // অটো-কাস্টমার: নাম+ফোন মিললে পুরনো, না হলে নতুন তৈরি
@@ -117,7 +129,8 @@ export default function MemoWorkspace() {
 
     const paidAmount = parseFloat(String(d.paid)) || 0;
     const now = new Date();
-    const entryDateIso = `${d.date || todayStr()}T${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:00`;
+    // সম্পূর্ণ তারিখ-সময় সঠিক instant হিসেবে (সার্ভারে ঠিক থাকবে — আগে টাইমজোন ভেঙে ভুল তারিখ হতো)
+    const entryDateIso = new Date(`${d.date || todayStr()}T${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:00`).toISOString();
 
     const rec = dirty({
       id: genId(),
@@ -155,13 +168,14 @@ export default function MemoWorkspace() {
 
       <div className="draft-tabs-bar">
         {drafts.map((dr, i) => (
-          <button key={dr.id} type="button" className={`draft-tab ${i === idx ? 'active' : ''}`} onClick={() => actions.setActiveDraft(i)}>
-            {dr.custName || dr.label} ({dr.items.length})
+          <button key={dr.id} type="button" className={`draft-tab ${i === idx ? 'active' : ''}`} onClick={() => actions.setActiveDraft(i)} title={`${dr.custName || dr.label} — ${dr.items.length} আইটেম`}>
+            <span className="draft-tab-label">{dr.custName || dr.label} ({dr.items.length})</span>
             {drafts.length > 1 && (
               <span className="draft-close-x" role="button" aria-label="ড্রাফট বন্ধ" onClick={(e) => { e.stopPropagation(); actions.closeDraft(i); }}>✕</span>
             )}
           </button>
         ))}
+        <button type="button" className="draft-tab draft-add-tab" onClick={() => actions.createNewDraft()} title="নতুন ড্রাফট">+ নতুন</button>
       </div>
 
       <div className="memo-workspace-body">
@@ -244,9 +258,20 @@ export default function MemoWorkspace() {
                     </td>
                   </tr>
                 )}
-                {d.items.map((m, row) => (
-                  <tr key={`${m.name}-${m.unit}-${m.rate}-${row}`}>
-                    <td>{m.name}</td>
+                {d.items.map((m, row) => {
+                  const catLabel = m.categoryId ? getFullPath(m.categoryId, catMap, 'bn') : '';
+                  const sameNameCount = d.items.filter(x => x.name === m.name).length;
+                  return (
+                    <tr key={`${m.itemId || m.name}-${m.unit}-${m.rate}-${row}`}>
+                      <td>
+                        {m.name}
+                        {catLabel && sameNameCount > 1 && (
+                          <div style={{ fontSize: 10.5, color: '#0f766e', fontWeight: 700 }}>📁 {catLabel}</div>
+                        )}
+                        {m.rate <= 0 && (
+                          <div style={{ fontSize: 10.5, color: '#b91c1c', fontWeight: 600 }}>⚠️ রেট সেট নেই — ৳0</div>
+                        )}
+                      </td>
                     <td>
                       <button type="button" className="qty-ctrl-btn" onClick={() => actions.updateDraftItemQty(row, m.qty - 1)} aria-label="কমান">−</button>
                       {' '}
@@ -258,11 +283,21 @@ export default function MemoWorkspace() {
                       {' '}
                       <button type="button" className="qty-ctrl-btn" onClick={() => actions.updateDraftItemQty(row, m.qty + 1)} aria-label="বাড়ান">+</button>
                     </td>
-                    <td>৳{m.rate.toFixed(2)}</td>
+                    <td className="rate-cell">
+                      <input
+                        className="rate-direct"
+                        type="number" step="any" min={0}
+                        value={m.rate}
+                        aria-label="দর"
+                        title="দর বদলাতে লিখুন — সাথে সাথে মোট বদলাবে"
+                        onChange={(e) => actions.updateDraftItemRate(row, parseFloat(e.target.value) || 0)}
+                      />
+                    </td>
                     <td>৳{m.total.toFixed(2)}</td>
                     <td><button type="button" className="memo-item-x" onClick={() => actions.removeDraftItem(row)} aria-label="সরান">✕</button></td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

@@ -53,13 +53,14 @@ export default function AppHeader({ itemCount }: { itemCount: number }) {
             state={sync.state}
             online={sync.online}
             pending={sync.pendingCount}
+            lastError={sync.lastError}
             onClick={() => syncNow('badge')}
           />
           <button type="button" className={`btn-top ${showWholesale ? 'btn-privacy-shown' : ''}`} onClick={togglePrivacy} title="পাইকারি রেট লুকান/দেখান">
             {showWholesale ? '👁️' : '🙈'}
           </button>
           <button type="button" className="btn-top btn-cat-top" onClick={() => setOpenModal('category')}>📁 ক্যাটাগরি</button>
-          <button type="button" className="btn-top btn-add-top" onClick={() => useUIStore.getState().setEditingItem(null) || useUIStore.getState().setOpenModal('itemForm')}>+ নতুন</button>
+          <button type="button" className="btn-top btn-add-top" onClick={() => { useUIStore.getState().setEditingItem(null); useUIStore.getState().setOpenModal('itemForm'); }}>+ নতুন</button>
           <button type="button" className="btn-top" onClick={() => setLang(lang === 'bn' ? 'en' : 'bn')}>
             {lang === 'bn' ? 'EN' : 'বাংলা'}
           </button>

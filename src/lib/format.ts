@@ -18,6 +18,15 @@ export function fmtDateShort(dt: string | number | Date): string {
   return `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${d.getFullYear()}`;
 }
 
+/** সেফ তারিখ — ২০০০-এর আগের ভাঙা তারিখ (sync দূষণ) হলে "—" দেখায় */
+export function fmtDateSafe(dt: string | number | Date): string {
+  if (!dt) return '—';
+  const d = dt instanceof Date ? dt : new Date(dt);
+  if (isNaN(d.getTime())) return '—';
+  if (d.getFullYear() < 2000) return '—';
+  return fmtDate(d);
+}
+
 export function money(n: number): string {
   return Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }

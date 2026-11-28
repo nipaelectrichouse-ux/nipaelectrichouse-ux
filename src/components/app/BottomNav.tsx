@@ -7,7 +7,7 @@ import { useActionsStore } from '@/lib/actionsStore';
 export default function BottomNav({
   customerCount, defectiveCount, totalDue, shortageCount,
 }: { customerCount: number; defectiveCount: number; totalDue: number; shortageCount: number }) {
-  const { openModal, setOpenModal, memoOpen, setMemoOpen, shortageOnly } = useUIStore();
+  const { openModal, setOpenModal, memoOpen, setMemoOpen } = useUIStore();
   const drafts = useActionsStore((s) => s.drafts);
   const activeDraft = useActionsStore((s) => s.drafts[s.activeDraftIndex]);
   const memoItems = activeDraft?.items.length ?? 0;
@@ -56,9 +56,9 @@ export default function BottomNav({
 
       <button
         type="button"
-        className={`nav-item ${shortageOnly ? 'nav-active' : ''}`}
-        style={{ color: shortageOnly ? '#f59e0b' : undefined }}
-        onClick={() => setShortageOnly(!shortageOnly)}
+        className={`nav-item ${openModal === 'order' ? 'nav-active' : ''}`}
+        style={shortageCount > 0 ? { color: '#f59e0b' } : undefined}
+        onClick={() => setOpenModal('order')}
       >
         <span className="ico">🛒</span>
         <span>অর্ডার লিস্ট</span>

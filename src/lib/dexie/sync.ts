@@ -1,12 +1,15 @@
 // ============================================================
-// 🔄 অটোমেটিক ব্যাকগ্রাউন্ড সিঙ্ক ইঞ্জিন (Auto-Sync Manager)
+// 🔄 অটোমেটিক ব্যাকগ্রাউন্ড সিঙ্ক ইঞ্জিন (Auto-Sync Manager) v2
 // ============================================================
 // ট্রিগার: window 'online' ইভেন্ট + প্রতি ৩০ সেকেন্ড পোলিং + ম্যানুয়াল
 // ফ্লো (অনলাইন হলে):
 //   ১. pendingImages (ছবি Blob) → /api/upload → ImgBB URL
 //   ২. synced:false রেকর্ড → POST /api/sync → TiDB MySQL আপডেট
 //   ৩. সার্ভারের নতুন ডাটা পুল করে IndexedDB-তে মার্জ (LWW)
-// স্ট্যাটাস: offline | syncing | synced | error  (+ pendingCount)
+// নতুন v2:
+//   • ডেল্টা-পুল: `since` = শেষ সার্ভার-টাইম → শুধু নতুন পরিবর্তন আসে (জলদি + কম ডাটা)
+//   • সিঙ্ক ব্যর্থ হলে স্পষ্ট কারণ (lastError) UI-তে দেখায়
+//   • forceFullResync() — মেরামত: সব লোকাল রেকর্ড আবার পাঠিয়ে সার্ভার ঠিক করে
 // ============================================================
 import { create } from 'zustand';
 import { db } from './db';
@@ -15,6 +18,15 @@ import { apiUrl } from '@/lib/api';
 import type { CategoryRec, ItemRec, CustomerRec, DueRec, ReturnRec } from '@/lib/types';
 
 export type SyncState = 'offline' | 'idle' | 'syncing' | 'synced' | 'error';
+
+const SERVER_TIME_KEY = 'shop_sync_server_time';
+
+function loadServerTime(): number {
+  try { return Number(localStorage.getItem(SERVER_TIME_KEY) || 0) || 0; } catch { return 0; }
+}
+function saveServerTime(t: number): void {
+  try { localStorage.setItem(SERVER_TIME_KEY, String(t)); } catch { /* quota */ }
+}
 
 interface SyncStore {
   state: SyncState;
@@ -127,10 +139,13 @@ export async function syncNow(reason: string = 'manual'): Promise<void> {
     if (ok) {
       useSyncStore.getState().set({ state: 'synced', lastSyncAt: Date.now() });
     } else {
-      useSyncStore.getState().set({ state: 'error' });
+      const cur = useSyncStore.getState();
+      if (!cur.lastError) cur.set({ lastError: 'সার্ভার সিঙ্ক ব্যর্থ — নেটওয়ার্ক/সার্ভার চেক করুন' });
+      cur.set({ state: 'error' });
     }
   } catch (e) {
-    useSyncStore.getState().set({ state: 'error', lastError: e instanceof Error ? e.message : String(e) });
+    const msg = e instanceof Error ? e.message : String(e);
+    useSyncStore.getState().set({ state: 'error', lastError: msg });
   } finally {
     busy = false;
     void useSyncStore.getState().refreshPending();
@@ -182,18 +197,28 @@ async function pushAndPull(): Promise<boolean> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       deviceId,
+      since: loadServerTime(),
       changes: { categories, items, customers, dues, returns },
     }),
   });
-  if (!res.ok) return false;
+  if (!res.ok) {
+    useSyncStore.getState().set({ lastError: `সার্ভার উত্তর ${res.status} (HTTP ${res.status})` });
+    return false;
+  }
   const json = await res.json() as {
     ok: boolean;
+    serverTime?: number;
+    error?: string;
     data: {
       categories: ServerRec[]; items: ServerRec[]; customers: ServerRec[];
       dues: ServerRec[]; returns: ServerRec[];
     };
   };
-  if (!json.ok) return false;
+  if (!json.ok) {
+    useSyncStore.getState().set({ lastError: json.error || 'সার্ভার এরর' });
+    return false;
+  }
+  if (json.serverTime) saveServerTime(json.serverTime);
 
   // পুশ সফল → লোকাল রেকর্ড synced:true
   await Promise.all([
@@ -247,4 +272,25 @@ async function mergeServer(tableKey: 'categories' | 'items' | 'customers' | 'due
       await table.put({ ...sr, synced: 1, deleted: 0, updatedAt: sr.updatedAt });
     }
   }
+}
+
+// ---------- মেরামত: ফুল রি-সিঙ্ক ----------
+// সব লোকাল রেকর্ড ডার্টি করে (updatedAt = এখন) সার্ভারে আবার পাঠায় —
+// সার্ভারের ভাঙা/পুরনো ডাটা (যেমন ১৯৭০-এর তারিখ) ঠিক হয়ে যায়।
+export async function forceFullResync(): Promise<void> {
+  const now = Date.now();
+  const bump = (rows: { synced: 0 | 1 }[]) => rows.map(r => ({ ...r, synced: 0 as const, updatedAt: now }));
+  const tables = [db.categories, db.items, db.customers, db.dues, db.returns] as unknown as {
+    filter: (p: (r: { deleted: 0 | 1 }) => boolean) => { toArray: () => Promise<{ synced: 0 | 1 }[]> };
+    bulkPut: (rows: unknown[]) => Promise<unknown>;
+  }[];
+  await db.transaction('rw', [db.categories, db.items, db.customers, db.dues, db.returns], async () => {
+    for (const t of tables) {
+      const rows = await t.filter(r => !r.deleted).toArray();
+      await t.bulkPut(bump(rows));
+    }
+  });
+  saveServerTime(0); // পরের পুল ফুল হবে — নতুন (ঠিক) ডাটাই সার্ভারে থাকবে
+  await useSyncStore.getState().refreshPending();
+  await syncNow('full-resync');
 }

@@ -62,6 +62,21 @@ if(!Array.prototype.findLast){Array.prototype.findLast=function(cb,th){for(var i
 if(!Array.prototype.findLastIndex){Array.prototype.findLastIndex=function(cb,th){for(var i=this.length-1;i>=0;i--){if(cb.call(th,this[i],i,this))return i}return -1}}
 if(typeof window.structuredClone==="undefined"){window.structuredClone=function(v){return JSON.parse(JSON.stringify(v))}}
 if(!Promise.any){Promise.any=function(ps){return new Promise(function(res,rej){var left=1,c=[];function step(i,p){p.then(function(v){if(left>0){left=0;res(v)}},function(e){c[i]=e;if(--left===0)rej(new Error("All promises rejected"))})}var a=[];for(var i=0;i<ps.length;i++)a.push(ps[i]);left=a.length;if(left===0){rej(new Error("All promises rejected"));return}for(var j=0;j<a.length;j++)step(j,a[j])})}}
+/* --- Chrome 60-76 WebView পলিফিল (React/Next রানটাইম API) --- */
+if(typeof globalThis==="undefined"){(function(){try{window.globalThis=window}catch(e){}})()}
+if(!Object.fromEntries){Object.fromEntries=function(en){var o={};var it;try{it=typeof en[Symbol.iterator]!=="undefined"?en[Symbol.iterator]():null}catch(e){it=null}if(!it)return o;var k=it.next();while(!k.done){var pair=k.value;o[pair[0]]=pair[1];k=it.next()}return o}}
+if(!Array.prototype.flat){Array.prototype.flat=function(d){d=d===undefined?1:Math.floor(d)||0;var out=[];function walk(a,dep){for(var i=0;i<a.length;i++){var v=a[i];if(Array.isArray(v)&&dep<d){walk(v,dep+1)}else{out.push(v)}}}walk(this,0);return out}}
+if(!Array.prototype.flatMap){Array.prototype.flatMap=function(cb,th){var mapped=this.map(cb,th);return Array.prototype.flat.call(mapped,1)}}
+if(!Promise.allSettled){Promise.allSettled=function(ps){return new Promise(function(res){var out=new Array(ps.length),left=ps.length;if(left===0)return res(out);function slot(i){ps[i].then(function(v){out[i]={status:"fulfilled",value:v};if(--left===0)res(out)},function(e){out[i]={status:"rejected",reason:e};if(--left===0)res(out)})}for(var j=0;j<ps.length;j++)slot(j)})}}
+if(!Promise.prototype.finally){Promise.prototype.finally=function(cb){var P=this.constructor;return this.then(function(v){return P.resolve(cb()).then(function(){return v})},function(e){return P.resolve(cb()).then(function(){throw e})})}}
+if(!String.prototype.trimStart){String.prototype.trimStart=function(){return this.replace(/^\\s+/,"")}}
+if(!String.prototype.trimEnd){String.prototype.trimEnd=function(){return this.replace(/\\s+$/,"")}}
+if(String.prototype.trimLeft&&!String.prototype.trimStart){String.prototype.trimStart=String.prototype.trimLeft}
+if(String.prototype.trimRight&&!String.prototype.trimEnd){String.prototype.trimEnd=String.prototype.trimRight}
+if(!String.prototype.matchAll){String.prototype.matchAll=function(re){var self=this,flags=String(re.flags)||(re.ignoreCase?"i":"")+(re.global?"g":"")+(re.multiline?"m":"")+(re.unicode?"u":"");var rx=new RegExp(re.source,flags+"g");var m,res=[];while((m=rx.exec(self))!==null){res.push(m);if(m[0]==="")rx.lastIndex++}return{next:function(){var v=res.shift();return{done:v===undefined,value:v}},[Symbol.iterator]:function(){return this}}}}
+if(typeof queueMicrotask!=="function"){window.queueMicrotask=function(cb){Promise.resolve().then(cb)}}
+if(!Array.prototype.includes&&String.prototype.includes){Array.prototype.includes=function(v){return this.indexOf(v)!==-1}}
+if(!Symbol.asyncIterator){Symbol.asyncIterator=Symbol("Symbol.asyncIterator")}
 window.__bootErrors=[];
 window.onerror=function(msg,src,line,col,err){
   var d=document.getElementById("bootErrBox");
