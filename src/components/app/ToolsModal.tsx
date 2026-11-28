@@ -169,7 +169,7 @@ export default function ToolsModal() {
   function saveApiBase() {
     const v = (apiBase || '').trim();
     // শুধু বৈধ http(s) URL নেবে — অন্য কিছু লিখলে রিজেক্ট
-    if (v && !/^https?:\/\//[i].test(v)) {
+    if (v && !/^https?:\/\//i.test(v)) {
       showToast('ভুল! শুধু ওয়েব ঠিকানা দিন — যেমন: https://nipaelectrichouse-ux.vercel.app', 'error');
       return;
     }
