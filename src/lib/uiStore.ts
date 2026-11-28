@@ -2,7 +2,7 @@
 import { create } from 'zustand';
 import type { ItemRec } from '@/lib/types';
 
-export type ModalName = 'customer' | 'return' | 'due' | 'category' | 'tools' | 'itemForm' | 'photo' | 'order';
+export type ModalName = 'customer' | 'return' | 'due' | 'category' | 'tools' | 'itemForm' | 'photo' | 'order' | 'audit' | 'users';
 
 export interface ToastMsg { msg: string; type: 'success' | 'error' }
 

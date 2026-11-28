@@ -8,6 +8,7 @@ import { useDues } from '@/hooks/useAppData';
 import { useUIStore } from '@/lib/uiStore';
 import { buildMemoPrintHtml, triggerPrintHtml } from '@/lib/print';
 import { fmtDate, fmtDateSafe } from '@/lib/format';
+import { audit } from '@/lib/authClient';
 
 export default function DueModal() {
   const { openModal, setOpenModal, showToast } = useUIStore();
@@ -28,6 +29,7 @@ export default function DueModal() {
     rec.paidAmount = Math.round((rec.paidAmount + pay) * 100) / 100;
     rec.dueAmount = Math.round(Math.max(0, rec.dueAmount - pay) * 100) / 100;
     await db.dues.put(rec);
+    await audit('update', 'Due', rec.id, { before: { paidAmount: m.paidAmount, dueAmount: m.dueAmount }, after: { paid: pay, paidAmount: rec.paidAmount, dueAmount: rec.dueAmount } });
     setPayValues((p) => ({ ...p, [recId]: '' }));
     showToast('বকেয়া টাকা জমা নেওয়া হয়েছে!');
   }
@@ -38,12 +40,14 @@ export default function DueModal() {
     if (!m) return;
     const rec = dirty({ ...m, deleted: 1 });
     await db.dues.put(rec);
+    await audit('delete', 'Due', rec.id, { before: { customerName: m.customerName, dueAmount: m.dueAmount } });
     showToast('এন্ট্রি মুছে ফেলা হয়েছে।');
   }
 
   function printMemo(recId: string) {
     const m = dues.find(x => x.id === recId);
     if (!m) return;
+    void audit('print', 'Due', m.id);
     const items = m.memoJson ? (JSON.parse(m.memoJson) as { name: string; qty: number; unit: string; rate: number; total: number }[]) : [];
     triggerPrintHtml(buildMemoPrintHtml({
       shopName: 'ইলেকট্রিক্যাল শপ',

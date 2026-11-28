@@ -11,10 +11,11 @@ import { computeRates, unitOptions } from '@/lib/rateMath';
 import { buildCatMap, getFullPath } from '@/lib/categoryUtils';
 import { buildMemoPrintHtml, triggerPrintHtml } from '@/lib/print';
 import { genId, money, todayStr } from '@/lib/format';
+import { audit } from '@/lib/authClient';
 import type { ItemRec } from '@/lib/types';
 
 export default function MemoWorkspace() {
-  const { memoOpen, setMemoOpen, showToast, lang, setEditingItem, setOpenModal } = useUIStore();
+  const { memoOpen, setMemoOpen, showToast, lang } = useUIStore();
   const actions = useActionsStore();
   const items = useItems();
   const customers = useCustomers();
@@ -82,6 +83,7 @@ export default function MemoWorkspace() {
 
   function printMemo() {
     if (d.items.length === 0) return alert('বর্তমান ড্রাফট কার্ট খালি!');
+    void audit('print', 'Due', d.id, { after: { items: d.items.length, total } });
     triggerPrintHtml(buildMemoPrintHtml({
       shopName: 'ইলেকট্রিক্যাল শপ',
       date: d.date || todayStr(),
@@ -148,6 +150,7 @@ export default function MemoWorkspace() {
       synced: 0, updatedAt: Date.now(), deleted: 0,
     });
     await db.dues.put(rec);
+    await audit('create', 'Due', rec.id, { after: { customerName: cname, totalAmount: rec.totalAmount, dueAmount: rec.dueAmount } });
 
     actions.removeActiveDraftAfterSave();
     showToast(`মেমো সেভ হয়েছে! (Customer ID #${customerId || '—'})`);

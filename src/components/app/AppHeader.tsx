@@ -1,15 +1,22 @@
 'use client';
 
 // টপ হেডার — টাইটেল রো + বাটন রো + সার্চ রো (PHP-র হুবহু ডিজাইন)
-// + নতুন: সিঙ্ক স্ট্যাটাস ব্যাজ (Online • Synced / Syncing... / Offline Mode)
+// + সিঙ্ক স্ট্যাটাস ব্যাজ (Online • Synced / Syncing... / Offline Mode)
+// ফেজ ১: কে লগইন আছে (নাম+রোল ব্যাজ), লক/লগআউট, রোল-ভিত্তিক বাটন
 import { useEffect, useRef, useState } from 'react';
 import { useUIStore } from '@/lib/uiStore';
 import { useSyncStore, syncNow } from '@/lib/dexie/sync';
+import { useAuthStore, useCan } from '@/lib/authClient';
+import { ROLE_LABELS } from '@/lib/permissions';
 import { StatusPill } from './LoginScreen';
 
 export default function AppHeader({ itemCount }: { itemCount: number }) {
   const { lang, setLang, privacy, togglePrivacy, searchQuery, setSearchQuery, setOpenModal } = useUIStore();
   const sync = useSyncStore();
+  const auth = useAuthStore();
+  const canCreate = useCan('masterdata.create');
+  const canAudit = useCan('audit.view');
+  const canUsers = useCan('users.manage');
   const [listening, setListening] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -43,6 +50,7 @@ export default function AppHeader({ itemCount }: { itemCount: number }) {
   }
 
   const showWholesale = !privacy;
+  const roleBn = auth.user ? (ROLE_LABELS[auth.user.role]?.bn || auth.user.role) : '';
 
   return (
     <header className="top-header">
@@ -59,14 +67,47 @@ export default function AppHeader({ itemCount }: { itemCount: number }) {
           <button type="button" className={`btn-top ${showWholesale ? 'btn-privacy-shown' : ''}`} onClick={togglePrivacy} title="পাইকারি রেট লুকান/দেখান">
             {showWholesale ? '👁️' : '🙈'}
           </button>
-          <button type="button" className="btn-top btn-cat-top" onClick={() => setOpenModal('category')}>📁 ক্যাটাগরি</button>
-          <button type="button" className="btn-top btn-add-top" onClick={() => { useUIStore.getState().setEditingItem(null); useUIStore.getState().setOpenModal('itemForm'); }}>+ নতুন</button>
+          {canCreate && (
+            <>
+              <button type="button" className="btn-top btn-cat-top" onClick={() => setOpenModal('category')}>📁 ক্যাটাগরি</button>
+              <button type="button" className="btn-top btn-add-top" onClick={() => { useUIStore.getState().setEditingItem(null); useUIStore.getState().setOpenModal('itemForm'); }}>+ নতুন</button>
+            </>
+          )}
           <button type="button" className="btn-top" onClick={() => setLang(lang === 'bn' ? 'en' : 'bn')}>
             {lang === 'bn' ? 'EN' : 'বাংলা'}
           </button>
-          <a className="btn-top" href="#" onClick={(e) => { e.preventDefault(); if (confirm('অ্যাপ লক করতে চান?')) { sessionStorage.clear(); localStorage.removeItem('shop_pin_ok'); location.reload(); } }}>🔒</a>
+          {canUsers && (
+            <button type="button" className="btn-top" title="ইউজার ও রোল" onClick={() => setOpenModal('users')}>👥</button>
+          )}
+          {canAudit && (
+            <button type="button" className="btn-top" title="অডিট লগ" onClick={() => setOpenModal('audit')}>📜</button>
+          )}
+          <a
+            className="btn-top" href="#" role="button"
+            title={auth.user ? `${auth.user.name} (${roleBn}) — লক করুন` : 'লক'}
+            onClick={(e) => {
+              e.preventDefault();
+              if (auth.user?.pinHash) {
+                if (confirm('অ্যাপ লক করতে চান? আবার খুলতে পিন লাগবে।')) auth.lock();
+                else if (confirm('পুরোপুরি লগআউট করতে চান?')) void auth.logout();
+              } else if (confirm('পুরোপুরি লগআউট করতে চান?')) {
+                void auth.logout();
+              }
+            }}
+          >
+            🔒
+          </a>
         </div>
       </div>
+
+      {/* কে লগইন আছে — ফেজ ১ */}
+      {auth.user && (
+        <div className="logged-in-strip">
+          <span className="whoami">👤 {auth.user.name}</span>
+          <span className="role-badge">{roleBn}</span>
+        </div>
+      )}
+
       <div className="search-wrapper">
         <input
           ref={inputRef}

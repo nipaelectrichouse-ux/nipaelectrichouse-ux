@@ -54,13 +54,17 @@ server.log
 /skills/
 
 # sandbox infra — অ্যাপ রিপোর অংশ নয় (GitHub-এ যায় না)
+# tests/ ফোল্ডার ইচ্ছাকৃত রাখা হয় (bun test — রিপোর অংশ)
 /.zscripts/
-/tests/
 /download/
 /tool-results/
 /examples/
 /mini-services/
 Caddyfile
+upload/
+db/
+*.sql
+*.db
 
 # Android (Capacitor) — শুধু বিল্ড-আউটপুট বাদ (সোর্স রিপোতে কমিট করা হয়)
 android/.gradle/

@@ -2,6 +2,8 @@
 // ইলেকট্রিক্যাল শপ — কমন টাইপস (Offline-First)
 // ============================================================
 
+import type { Role } from './permissions';
+
 export type ItemSystem = 'coil' | 'pipe' | 'packet' | 'piece';
 export type SyncFlag = 0 | 1;
 
@@ -130,12 +132,56 @@ export interface SyncPayload {
   customers: CustomerRec[];
   dues: DueRec[];
   returns: ReturnRec[];
+  users: UserRec[];
 }
 
 /** ক্লায়েন্ট → সার্ভার push বডি */
 export interface SyncPushBody {
   deviceId: string;
-  changes: SyncPayload;
+  changes: SyncPayload & { auditLogs: AuditRec[] };
+}
+
+/** সার্ভার /api/sync রেসপন্স (v2) */
+export interface SyncResponse {
+  ok: boolean;
+  serverTime?: number;
+  delta?: boolean;
+  applied?: Record<string, number>;
+  error?: string;
+  code?: string;
+  data?: SyncPayload;
+}
+
+// ---------- ফেজ ১: ইউজার / অডিট ----------
+
+/** ইউজার রেকর্ড (Dexie + TiDB উভয়ে BaseRec প্যাটার্ন) */
+export interface UserRec extends BaseRec {
+  name: string;
+  phone: string;
+  username: string; // ইউনিক (ছোট হরফ)
+  passwordHash: string; // bcrypt — অফলাইন লগইনে লোকালে যাচাই হয়
+  pinHash: string; // দ্রুত আনলক (bcrypt) — খালি হলে পিন সেট নেই
+  role: Role;
+  userToken: string; // প্রতি-ইউজার API টোকেন
+  shopId: string | null;
+  warehouseId: string | null;
+  isActive: boolean;
+  lastLoginAt: number | null; // epoch ms
+  createdAt: string;
+}
+
+/** ক্লায়েন্ট-সাইড অডিট লগ রেকর্ড (push-only — সার্ভারে INSERT IGNORE, pull নয়) */
+export interface AuditRec extends BaseRec {
+  userId: string | null;
+  userName: string;
+  action: string; // create | update | delete | login | logout | print | export | adjust | approve ...
+  entity: string; // Item | Category | Customer | Due | Return | User | Sale ...
+  entityId: string | null;
+  beforeJson: string | null;
+  afterJson: string | null;
+  shopId: string | null;
+  deviceId: string;
+  at: number; // epoch ms
 }
 
 // ---------- SEED (phpMyAdmin dump) ----------

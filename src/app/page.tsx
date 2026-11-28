@@ -4,7 +4,7 @@
 // ইলেকট্রিক্যাল শপ — স্মার্ট রেট খাতা ও মাল্টি-ড্রাফট POS
 // Offline-First Full-Stack (IndexedDB/Dexie ⇄ /api/sync ⇄ TiDB MySQL)
 // ============================================================
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import LoginScreen from '@/components/app/LoginScreen';
 import AppHeader from '@/components/app/AppHeader';
 import CategoryTabs from '@/components/app/CategoryTabs';
@@ -25,7 +25,10 @@ import { useUIStore } from '@/lib/uiStore';
 import { useActionsStore } from '@/lib/actionsStore';
 import { useItems, useCategories, useCustomers, useDues, useReturns } from '@/hooks/useAppData';
 import { buildCatMap, getAllDescendantIds } from '@/lib/categoryUtils';
-import { isUnlocked, loadMemoOpen, saveMemoOpen, saveUIState } from '@/lib/localStore';
+import { loadMemoOpen, saveMemoOpen, saveUIState } from '@/lib/localStore';
+import { useAuthStore } from '@/lib/authClient';
+import AuditModal from '@/components/app/AuditModal';
+import UsersModal from '@/components/app/UsersModal';
 
 export default function Page() {
   const mounted = useSyncExternalStore(
@@ -33,7 +36,7 @@ export default function Page() {
     () => true,
     () => false
   );
-  const [unlocked, setUnlocked] = useState(false);
+  const auth = useAuthStore();
 
   const items = useItems();
   const categories = useCategories();
@@ -46,11 +49,11 @@ export default function Page() {
     exchangePickMode, toast, hydrate, setMemoOpen,
   } = useUIStore();
 
-  // ---------- মাউন্ট: seed → sync-engine → স্টেট রিস্টোর ----------
+  // ---------- মাউন্ট: seed → auth → sync-engine → স্টেট রিস্টোর ----------
   useEffect(() => {
     (async () => {
       await ensureSeeded(); // প্রথমবার: dump-ডাটা IndexedDB-তে
-      setUnlocked(isUnlocked());
+      await useAuthStore.getState().init(); // ফেজ ১: লগইন/সেটআপ/আনলক-স্টেট
       startSyncEngine();   // অটো-সিঙ্ক: online ইভেন্ট + ৩০ সেকেন্ড পোলিং
       useActionsStore.getState().init(); // মেমো ড্রাফট লোড (localStorage)
       hydrate(); // UI স্টেট রিস্টোর (sessionStorage)
@@ -99,7 +102,7 @@ export default function Page() {
   const shortageCount = useMemo(() => items.filter(i => i.isShortage).length, [items]);
 
   if (!mounted) return <div className="login-screen"><div className="login-box">⚡ লোড হচ্ছে...</div></div>;
-  if (!unlocked) return <LoginScreen onUnlock={() => setUnlocked(true)} />;
+  if (auth.phase !== 'ready') return <LoginScreen />;
 
   return (
     <>
@@ -167,6 +170,8 @@ export default function Page() {
       <ToolsModal />
       <PhotoModal />
       <OrderListModal />
+      <AuditModal />
+      <UsersModal />
 
       {/* ইউনিভার্সাল প্রিন্ট এরিয়া */}
       <div id="universalPrintArea" />

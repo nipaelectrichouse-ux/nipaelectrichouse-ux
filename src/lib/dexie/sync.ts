@@ -1,21 +1,24 @@
 // ============================================================
-// 🔄 অটোমেটিক ব্যাকগ্রাউন্ড সিঙ্ক ইঞ্জিন (Auto-Sync Manager) v2
+// 🔄 অটোমেটিক ব্যাকগ্রাউন্ড সিঙ্ক ইঞ্জিন (Auto-Sync Manager) v3
 // ============================================================
 // ট্রিগার: window 'online' ইভেন্ট + প্রতি ৩০ সেকেন্ড পোলিং + ম্যানুয়াল
 // ফ্লো (অনলাইন হলে):
 //   ১. pendingImages (ছবি Blob) → /api/upload → ImgBB URL
 //   ২. synced:false রেকর্ড → POST /api/sync → TiDB MySQL আপডেট
+//      — এখন ৭ টেবিল: ৫টি পুরনো + users + auditLogs (append-only)
 //   ৩. সার্ভারের নতুন ডাটা পুল করে IndexedDB-তে মার্জ (LWW)
-// নতুন v2:
-//   • ডেল্টা-পুল: `since` = শেষ সার্ভার-টাইম → শুধু নতুন পরিবর্তন আসে (জলদি + কম ডাটা)
-//   • সিঙ্ক ব্যর্থ হলে স্পষ্ট কারণ (lastError) UI-তে দেখায়
-//   • forceFullResync() — মেরামত: সব লোকাল রেকর্ড আবার পাঠিয়ে সার্ভার ঠিক করে
+//      — users সহ (অফলাইন লগইনের জন্য); auditLogs কখনো pull হয় না
+// v3 (ফেজ ০/১):
+//   • প্রতিটি কলে ডিভাইস+ইউজার অথ-হেডার — 401/429 স্পষ্ট বার্তা
+//   • auditLogs পুশ সফল হলে লোকাল রো মুছে ফেলে (সার্ভারে append-only থাকে)
+//   • ডেল্টা-পুল: `since` = শেষ সার্ভার-টাইম → শুধু নতুন পরিবর্তন আসে
 // ============================================================
 import { create } from 'zustand';
 import { db } from './db';
 import { getDeviceId } from './bootstrap';
 import { apiUrl } from '@/lib/api';
-import type { CategoryRec, ItemRec, CustomerRec, DueRec, ReturnRec } from '@/lib/types';
+import { authHeaders } from '@/lib/authClient';
+import type { CategoryRec, ItemRec, CustomerRec, DueRec, ReturnRec, UserRec, AuditRec, SyncResponse } from '@/lib/types';
 
 export type SyncState = 'offline' | 'idle' | 'syncing' | 'synced' | 'error';
 
@@ -32,8 +35,10 @@ interface SyncStore {
   state: SyncState;
   online: boolean;
   pendingCount: number;
+  pendingByTable: Record<string, number>;
   lastSyncAt: number | null;
   lastError: string | null;
+  authRequired: boolean;
   set: (partial: Partial<Omit<SyncStore, 'set' | 'refreshPending'>>) => void;
   refreshPending: () => Promise<void>;
 }
@@ -42,20 +47,27 @@ export const useSyncStore = create<SyncStore>((set) => ({
   state: 'idle',
   online: true,
   pendingCount: 0,
+  pendingByTable: {},
   lastSyncAt: null,
   lastError: null,
+  authRequired: false,
   set: (partial) => set(partial),
   refreshPending: async () => {
     try {
-      const [c1, c2, c3, c4, c5, img] = await Promise.all([
+      const [c1, c2, c3, c4, c5, c6, c7, img] = await Promise.all([
         db.categories.filter(r => !r.synced).count(),
         db.items.filter(r => !r.synced).count(),
         db.customers.filter(r => !r.synced).count(),
         db.dues.filter(r => !r.synced).count(),
         db.returns.filter(r => !r.synced).count(),
+        db.users.filter(r => !r.synced).count(),
+        db.auditLogs.filter(r => !r.synced).count(),
         db.pendingImages.filter(r => !r.imageSynced).count(),
       ]);
-      set({ pendingCount: c1 + c2 + c3 + c4 + c5 + img });
+      set({
+        pendingCount: c1 + c2 + c3 + c4 + c5 + c6 + c7 + img,
+        pendingByTable: { categories: c1, items: c2, customers: c3, dues: c4, returns: c5, users: c6, auditLogs: c7, images: img },
+      });
     } catch { /* ignore */ }
   },
 }));
@@ -137,7 +149,7 @@ export async function syncNow(reason: string = 'manual'): Promise<void> {
     const ok = await pushAndPull();
 
     if (ok) {
-      useSyncStore.getState().set({ state: 'synced', lastSyncAt: Date.now() });
+      useSyncStore.getState().set({ state: 'synced', lastSyncAt: Date.now(), authRequired: false });
     } else {
       const cur = useSyncStore.getState();
       if (!cur.lastError) cur.set({ lastError: 'সার্ভার সিঙ্ক ব্যর্থ — নেটওয়ার্ক/সার্ভার চেক করুন' });
@@ -153,7 +165,7 @@ export async function syncNow(reason: string = 'manual'): Promise<void> {
   }
 }
 
-// ---------- ছবি আপলোড (ImgBB) ----------
+// ---------- ছবি আপলোড (ImgBB) — অথ-হেডারসহ ----------
 async function pushPendingImages(): Promise<void> {
   const pendings = await db.pendingImages.filter(p => !p.imageSynced).toArray();
   for (const p of pendings) {
@@ -161,7 +173,7 @@ async function pushPendingImages(): Promise<void> {
       const fd = new FormData();
       fd.append('image', p.blob, `item_${p.id}.jpg`);
       fd.append('itemId', p.itemId);
-      const res = await fetch(apiUrl('/api/upload'), { method: 'POST', body: fd });
+      const res = await fetch(apiUrl('/api/upload'), { method: 'POST', body: fd, headers: authHeaders() });
       if (!res.ok) continue; // পরের সাইকেলে আবার চেষ্টা হবে
       const json = (await res.json()) as { ok?: boolean; url?: string };
       if (!json.ok || !json.url) continue;
@@ -181,41 +193,47 @@ async function pushPendingImages(): Promise<void> {
   }
 }
 
-// ---------- Push + Pull ----------
+// ---------- Push + Pull (users + auditLogs সহ) ----------
 async function pushAndPull(): Promise<boolean> {
   const deviceId = await getDeviceId();
-  const [categories, items, customers, dues, returns] = await Promise.all([
+  // authHeaders ক্যাশ আগে বসাও (init করা থাকলে ভালো, না হলে deviceId fallback)
+  const [categories, items, customers, dues, returns, users, auditLogs] = await Promise.all([
     db.categories.filter(r => !r.synced).toArray(),
     db.items.filter(r => !r.synced).toArray(),
     db.customers.filter(r => !r.synced).toArray(),
     db.dues.filter(r => !r.synced).toArray(),
     db.returns.filter(r => !r.synced).toArray(),
+    db.users.filter(r => !r.synced).toArray(),
+    db.auditLogs.filter(r => !r.synced).toArray(),
   ]);
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...authHeaders() };
+  headers['X-Device-Id'] = deviceId; // syncMeta-র আসল id-ই প্রাধান্য পায় (ক্যাশ হলেও)
 
   const res = await fetch(apiUrl('/api/sync'), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({
       deviceId,
       since: loadServerTime(),
-      changes: { categories, items, customers, dues, returns },
+      changes: { categories, items, customers, dues, returns, users, auditLogs },
     }),
   });
   if (!res.ok) {
-    useSyncStore.getState().set({ lastError: `সার্ভার উত্তর ${res.status} (HTTP ${res.status})` });
+    let msg = `সার্ভার উত্তর ${res.status} (HTTP ${res.status})`;
+    if (res.status === 401) {
+      msg = 'অনুমোদন প্রয়োজন — বেরিয়ে গিয়ে আবার লগইন করুন / Auth required';
+      useSyncStore.getState().set({ authRequired: true });
+    } else if (res.status === 429) {
+      msg = 'অনেক বেশি রিকোয়েস্ট — এক মিনিট পরে আবার / Too many requests';
+    }
+    useSyncStore.getState().set({ lastError: msg });
     return false;
   }
-  const json = await res.json() as {
-    ok: boolean;
-    serverTime?: number;
-    error?: string;
-    data: {
-      categories: ServerRec[]; items: ServerRec[]; customers: ServerRec[];
-      dues: ServerRec[]; returns: ServerRec[];
-    };
-  };
+  const json = (await res.json()) as SyncResponse;
   if (!json.ok) {
     useSyncStore.getState().set({ lastError: json.error || 'সার্ভার এরর' });
+    if (json.code === 'AUTH') useSyncStore.getState().set({ authRequired: true });
     return false;
   }
   if (json.serverTime) saveServerTime(json.serverTime);
@@ -227,14 +245,24 @@ async function pushAndPull(): Promise<boolean> {
     markSynced(db.customers, customers),
     markSynced(db.dues, dues),
     markSynced(db.returns, returns),
+    markSynced(db.users, users),
   ]);
 
+  // auditLogs: append-only — সার্ভারে গেলে লোকাল থেকে সরে যায় (ফোনে জমে বাড়ে না)
+  const pushedAuditIds = auditLogs.map(r => r.id);
+  if (pushedAuditIds.length > 0) {
+    await db.auditLogs.bulkDelete(pushedAuditIds);
+  }
+
   // পুল মার্জ — সার্ভারের নতুন আপডেট ফোনে আনা
-  await mergeServer('categories', json.data.categories);
-  await mergeServer('items', json.data.items);
-  await mergeServer('customers', json.data.customers);
-  await mergeServer('dues', json.data.dues);
-  await mergeServer('returns', json.data.returns);
+  if (json.data) {
+    await mergeServer('categories', json.data.categories as unknown as ServerRec[]);
+    await mergeServer('items', json.data.items as unknown as ServerRec[]);
+    await mergeServer('customers', json.data.customers as unknown as ServerRec[]);
+    await mergeServer('dues', json.data.dues as unknown as ServerRec[]);
+    await mergeServer('returns', json.data.returns as unknown as ServerRec[]);
+    await mergeServer('users', json.data.users as unknown as ServerRec[]);
+  }
 
   return true;
 }
@@ -254,7 +282,7 @@ async function markSynced<T extends { id: string; synced: 0 | 1; deleted: 0 | 1;
 }
 
 /** সার্ভার স্টেট মার্জ: LWW — লোকাল ডার্টি না হলে সার্ভারের নতুন ভার্সন নেওয়া হয় */
-async function mergeServer(tableKey: 'categories' | 'items' | 'customers' | 'dues' | 'returns', serverRecs: ServerRec[]): Promise<void> {
+async function mergeServer(tableKey: 'categories' | 'items' | 'customers' | 'dues' | 'returns' | 'users', serverRecs: ServerRec[]): Promise<void> {
   const table = db[tableKey] as unknown as {
     get: (id: string) => Promise<(Record<string, unknown> & { synced?: number; updatedAt?: number; deleted?: number }) | undefined>;
     put: (rec: unknown) => Promise<unknown>;
@@ -277,6 +305,7 @@ async function mergeServer(tableKey: 'categories' | 'items' | 'customers' | 'due
 // ---------- মেরামত: ফুল রি-সিঙ্ক ----------
 // সব লোকাল রেকর্ড ডার্টি করে (updatedAt = এখন) সার্ভারে আবার পাঠায় —
 // সার্ভারের ভাঙা/পুরনো ডাটা (যেমন ১৯৭০-এর তারিখ) ঠিক হয়ে যায়।
+// নোট: users টেবিল রি-সিঙ্কে যায় না (টোকেন/পাসওয়ার্ড-হ্যাশ ওভাররাইট ঝুঁকি এড়াতে)
 export async function forceFullResync(): Promise<void> {
   const now = Date.now();
   const bump = (rows: { synced: 0 | 1 }[]) => rows.map(r => ({ ...r, synced: 0 as const, updatedAt: now }));

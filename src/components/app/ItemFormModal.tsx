@@ -9,6 +9,7 @@ import { db, dirty } from '@/lib/dexie/db';
 import { attachItemImage, getPendingImageUrl, PENDING_PREFIX } from '@/lib/imageStore';
 import { useUIStore } from '@/lib/uiStore';
 import { genId } from '@/lib/format';
+import { audit } from '@/lib/authClient';
 import { catName } from '@/lib/categoryUtils';
 import type { ItemRec, CategoryRec, ItemSystem } from '@/lib/types';
 
@@ -146,6 +147,7 @@ function ItemFormInner({ item: editingItem, categories }: { item: ItemRec | null
           notes: f.notes, imagePath: f.imagePath, isShortage: f.isShortage,
         });
         await db.items.put(rec);
+        await audit('update', 'Item', rec.id, { before: { nameBn: editingItem.nameBn, wholesaleRate: editingItem.wholesaleRate }, after: { nameBn, wholesaleRate: ws } });
         showToast('তথ্য আপডেট হয়েছে / Item updated!');
       } else {
         const now = new Date().toISOString();
@@ -157,6 +159,7 @@ function ItemFormInner({ item: editingItem, categories }: { item: ItemRec | null
           createdAt: now, synced: 0, updatedAt: Date.now(), deleted: 0,
         };
         await db.items.put(dirty(rec));
+        await audit('create', 'Item', rec.id, { after: { nameBn, wholesaleRate: ws } });
         showToast('নতুন আইটেম যুক্ত হয়েছে / New item added!');
       }
       setOpenModal(null);

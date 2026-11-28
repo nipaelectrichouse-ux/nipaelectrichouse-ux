@@ -1,13 +1,17 @@
 // ============================================================
-// POST /api/sync — অটো-সিঙ্ক হার্ট (v3 — বাল্ক SQL, অতি দ্রুত)
-// ১. ক্লায়েন্টের রেকর্ড → TiDB-তে এক কোয়েরিতে বাল্ক আপসার্ট:
-//    INSERT INTO … VALUES (…),(…)… ON DUPLICATE KEY UPDATE col=VALUES(col)
-//    (আগের রেকর্ড-প্রতি আপসার্ট ১.৩ সে/টা → ১২৭ রেকর্ডে ৬০-১৫০ সেকেন্ড = টাইমআউট!)
-// ২. সার্ভার স্টেট রিটার্ন — `since` দিলে শুধু নতুন পরিবর্তন (ডেল্টা পুল)
-// ৩. তারিখ পার্সিং ঠিক (আগে "2026-11-28…" → 1970-01-01 হয়ে যেত!)
+// POST /api/sync — অটো-সিঙ্ক হার্ট (v4 — নিরাপত্তা + ERP টেবিল)
+// ১. প্রতি রিকোয়েস্টে ডিভাইস+ইউজার টোকেন যাচাই (ফেজ ০):
+//    • ডিভাইস না থাকলে অটো-রেজিস্টার, রিভোক হলে 401
+//    • ইউজার টোকেন invalid হলে 401
+//    • ট্রানজিশন: User টেবিল খালি থাকলে পুরনো v1 ক্লায়েন্ট (টোকেন-বিহীন) ঢুকতে পারে —
+//      প্রথম মালিক-অ্যাকাউন্ট তৈরি হওয়ার পর থেকেই strict।
+// ২. বাল্ক SQL আপসার্ট (LWW) — এখন ৭ টেবিল: categories, items, customers,
+//    dues, returns + users (ফেজ ১) + auditLogs (append-only পুশ)
+// ৩. ডেল্টা পুল (`since`) — users সহ; auditLogs কখনো pull হয় না (ফোনে অপ্রয়োজনীয়)
 // ============================================================
 import { db as prisma } from '@/lib/db';
-import { corsJson, CORS_HEADERS } from '@/lib/cors';
+import { AuthError, guard, json, preflight, logAudit, rateLimited } from '@/lib/server/auth';
+import { can } from '@/lib/permissions';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -16,14 +20,57 @@ type Rec = Record<string, unknown> & { id: string; deleted?: boolean };
 
 interface SyncBody {
   deviceId?: string;
-  since?: number; // ক্লায়েন্টের শেষ সফল sync-এর serverTime (epoch ms)
+  since?: number;
   changes?: {
     categories?: Rec[];
     items?: Rec[];
     customers?: Rec[];
     dues?: Rec[];
     returns?: Rec[];
+    users?: Rec[];
+    auditLogs?: Rec[];
   };
+}
+
+/**
+ * সুরক্ষা-গার্ড (ফেজ ১): `users` push করা ক্লায়েন্ট-রেকর্ড বিপজ্জনক —
+ * নাহলে যেকোনো লগইন-কৃত ডিভাইস নিজের রোল super_admin বানিয়ে push করতে পারত!
+ * নিয়ম:
+ *  • pusher-এর 'users.manage' (super_admin) থাকলে সব user-push বৈধ
+ *  • না হলে শুধু নিজের (pusher-এর id-ম্যাচ) রেকর্ড — এবং তাতে
+ *    role/username/isActive/userToken অপরিবর্তিত থাকতে হবে (শুধু
+ *    নাম/ফোন/পাসওয়ার্ড-হ্যাশ/পিন বদলাতে পারবে)
+ */
+async function guardUsersPush(pushUsers: Rec[], ctx: { user: { id: string; role: string } | null }): Promise<void> {
+  if (!pushUsers || pushUsers.length === 0) return;
+  if (ctx.user && can(ctx.user.role, 'users.manage')) return; // মালিক/সুপার-অ্যাডমিন — সব ঠিক
+
+  if (!ctx.user) {
+    // বুটস্ট্র্যাপ-জানালায় (কোনো ইউজার নেই) আগত user-push হলো প্রথম সেটআপ — অনুমোদিত
+    const total = await prisma.user.count({ where: { deletedAt: null } });
+    if (total === 0) return;
+    throw new AuthError('ইউজার ডাটা পাঠানোর অনুমতি নেই / Not allowed to push users', 403, 'USER_PUSH');
+  }
+
+  // স্টাফ — শুধু নিজের রেকর্ড, নিরাপদ ফিল্ডগুলোই
+  for (const r of pushUsers) {
+    if (r.id !== ctx.user.id) {
+      throw new AuthError('অন্য ইউজারের রেকর্ড পাঠানো যায় না / Cannot push other users', 403, 'USER_PUSH');
+    }
+    const existing = await prisma.user.findUnique({ where: { id: r.id } });
+    if (!existing) {
+      throw new AuthError('নতুন ইউজার তৈরির অনুমতি নেই / Cannot create users', 403, 'USER_PUSH');
+    }
+    const same = (a: unknown, b: unknown) => String(a ?? '') === String(b ?? '');
+    if (
+      !same(r.role, existing.role) ||
+      !same(r.username, existing.username) ||
+      !same(r.userToken, existing.userToken) ||
+      !same(r.isActive ?? true, existing.isActive)
+    ) {
+      throw new AuthError('নিজের রোল/অ্যাকাউন্ট-স্ট্যাটাস বদলানো যায় না / Cannot self-escalate', 403, 'USER_PUSH');
+    }
+  }
 }
 
 function num(v: unknown, d = 0): number {
@@ -33,23 +80,20 @@ function num(v: unknown, d = 0): number {
 function str(v: unknown, d = ''): string { return v === null || v === undefined ? d : String(v); }
 function nullableStr(v: unknown): string | null { return v === null || v === undefined || v === '' ? null : String(v); }
 
-/** epoch-ms পার্স — ISO স্ট্রিং/নাম্বার দুটোই ঠিকমতো হ্যান্ডেল করে (আগের ভুল: parseFloat("2026-…") = 2026ms → 1970!) */
 function epochMs(v: unknown): number | null {
   if (v === null || v === undefined || v === '' || v === 'null') return null;
   if (typeof v === 'number') return v > 0 ? v : null;
   const s = String(v).trim();
-  if (/^\d{10,}$/.test(s)) { const n = parseInt(s, 10); return n > 0 ? n : null; } // শুধু সংখ্যা
-  const t = Date.parse(s); // ISO তারিখ স্ট্রিং
+  if (/^\d{10,}$/.test(s)) { const n = parseInt(s, 10); return n > 0 ? n : null; }
+  const t = Date.parse(s);
   return isNaN(t) ? null : t;
 }
-/** MySQL DATETIME literal-এর ভেতরের মান: 'YYYY-MM-DD HH:MM:SS' (UTC) */
 function sqlDate(v: unknown): string {
   const n = epochMs(v);
   if (n === null) return 'NULL';
   return `'${new Date(n).toISOString().slice(0, 19).replace('T', ' ')}'`;
 }
 
-// ---------- SQL নিরাপদ মান বিল্ডার ----------
 function sqlStr(v: unknown): string {
   const s = str(v);
   return `'${s.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r/g, '\\r').replace(/\n/g, '\\n')}'`;
@@ -64,26 +108,29 @@ function sqlNullableStr(v: unknown): string {
 }
 function sqlBool(v: unknown): string { return v ? '1' : '0'; }
 
-/** এক টেবিলের বাল্ক আপসার্ট — মাল্টি-রো INSERT … ON DUPLICATE KEY UPDATE (৫০-রো চাংকে)
- * LWW: সার্ভারে থাকা রেকর্ডের updatedAt-এর চেয়ে পুরনো push এলে সেটি প্রত্যাখ্যাত হয় —
- * (নতুন ডিভাইসের সিড-পুশ ইউজারের ডিলিট/এডিট আর মুছে ফেলে না) */
 interface TableSpec {
   table: string;
   cols: string[];
-  row: (r: Rec) => string; // এক রো-র VALUES অংশ
+  row: (r: Rec) => string;
+  /** auditLogs-এর মতো append-only টেবিল — আপসার্ট নয়, ডুপ্লিকেট স্কিপ */
+  insertIgnore?: boolean;
 }
 async function bulkUpsert(recs: Rec[], spec: TableSpec): Promise<number> {
   if (recs.length === 0) return 0;
   const values = recs.map(spec.row);
-  // শুধু নতুন/সমান-সংস্করণ push-ই কলাম আপডেট করবে (LWW)
-  const upd = spec.cols.map(c => {
-    if (c === 'updatedAt') return `\`updatedAt\` = IF(VALUES(\`updatedAt\`) >= \`updatedAt\`, VALUES(\`updatedAt\`), \`updatedAt\`)`;
-    return `\`${c}\` = IF(VALUES(\`updatedAt\`) >= \`updatedAt\`, VALUES(\`${c}\`), \`${c}\`)`;
-  }).join(', ');
-  const CH = 50; // প্রতি কোয়েরিতে সর্বোচ্চ রো
+  const CH = 50;
   for (let i = 0; i < values.length; i += CH) {
     const chunk = values.slice(i, i + CH);
-    const sql = `INSERT INTO \`${spec.table}\` (\`${spec.cols.join('`, `')}\`) VALUES ${chunk.join(', ')} ON DUPLICATE KEY UPDATE ${upd}`;
+    let sql: string;
+    if (spec.insertIgnore) {
+      sql = `INSERT IGNORE INTO \`${spec.table}\` (\`${spec.cols.join('`, `')}\`) VALUES ${chunk.join(', ')}`;
+    } else {
+      const upd = spec.cols.map(c => {
+        if (c === 'updatedAt') return `\`updatedAt\` = IF(VALUES(\`updatedAt\`) >= \`updatedAt\`, VALUES(\`updatedAt\`), \`updatedAt\`)`;
+        return `\`${c}\` = IF(VALUES(\`updatedAt\`) >= \`updatedAt\`, VALUES(\`${c}\`), \`${c}\`)`;
+      }).join(', ');
+      sql = `INSERT INTO \`${spec.table}\` (\`${spec.cols.join('`, `')}\`) VALUES ${chunk.join(', ')} ON DUPLICATE KEY UPDATE ${upd}`;
+    }
     await prisma.$executeRawUnsafe(sql);
   }
   return recs.length;
@@ -92,12 +139,18 @@ async function bulkUpsert(recs: Rec[], spec: TableSpec): Promise<number> {
 export async function POST(req: Request): Promise<Response> {
   let body: SyncBody;
   try { body = await req.json(); } catch {
-    return corsJson({ ok: false, error: 'Invalid JSON' }, { status: 400 });
+    return json(req, { ok: false, error: 'Invalid JSON' }, { status: 400 });
   }
   const ch = body.changes || {};
-  const applied = { categories: 0, items: 0, customers: 0, dues: 0, returns: 0 };
+  const applied = { categories: 0, items: 0, customers: 0, dues: 0, returns: 0, users: 0, auditLogs: 0 };
 
   try {
+    // ---------- ফেজ ০: যাচাই ----------
+    const ctx = await guard(req, { allowBootstrap: true });
+
+    // ---------- ফেজ ১: user-push সুরক্ষা-গার্ড (সবকিছুর আগে) ----------
+    await guardUsersPush((ch.users || []) as Rec[], ctx);
+
     // ---------- categories ----------
     applied.categories = await bulkUpsert((ch.categories || []) as Rec[], {
       table: 'Category',
@@ -133,43 +186,73 @@ export async function POST(req: Request): Promise<Response> {
       row: r => `(${sqlStr(r.id)}, ${sqlNullableStr(r.customerId)}, ${sqlStr(r.customerName)}, ${sqlStr(r.customerPhone)}, ${sqlStr(str(r.returnCondition, 'good'))}, ${sqlStr(r.returnedItems)}, ${sqlNum(r.returnedTotal)}, ${sqlStr(r.exchangedItems)}, ${sqlNum(r.exchangedTotal)}, ${sqlNum(r.netBalance)}, ${sqlNum(r.settledCash)}, ${sqlStr(str(r.settlementStatus, 'Settled'))}, ${sqlStr(r.notes)}, ${sqlDate(r.createdAt ?? r.updatedAt)}, ${sqlDate(r.updatedAt)}, ${r.deleted ? sqlDate(r.updatedAt) : 'NULL'})`,
     });
 
-    // ---------- সার্ভার স্টেট (pull) — ডেল্টা: `since`-এর পরে বদলানো রেকর্ডই ফেরত যায় ----------
-    // ৫ মিনিট ওভারল্যাপ রাখা হয় — ক্লক-স্কু থাকলেও কোনো রেকর্ড মিস হবে না (LWW মার্জ ইডেম্পোটেন্ট)
+    // ---------- users (ফেজ ১) ----------
+    // নোট: username UNIQUE — ভিন্ন id-তে একই username এলে MySQL এরর দেবে (ইচ্ছাকৃত সুরক্ষা)
+    applied.users = await bulkUpsert((ch.users || []) as Rec[], {
+      table: 'User',
+      cols: ['id', 'name', 'phone', 'username', 'passwordHash', 'pinHash', 'role', 'userToken', 'shopId', 'warehouseId', 'isActive', 'lastLoginAt', 'createdAt', 'updatedAt', 'deletedAt'],
+      row: r => `(${sqlStr(r.id)}, ${sqlStr(r.name)}, ${sqlStr(r.phone)}, ${sqlStr(str(r.username).toLowerCase())}, ${sqlStr(r.passwordHash)}, ${sqlStr(r.pinHash)}, ${sqlStr(str(r.role, 'staff_sales'))}, ${sqlStr(r.userToken)}, ${sqlNullableStr(r.shopId)}, ${sqlNullableStr(r.warehouseId)}, ${sqlBool(r.isActive ?? true)}, ${sqlDate(r.lastLoginAt)}, ${sqlDate(r.createdAt ?? r.updatedAt)}, ${sqlDate(r.updatedAt)}, ${r.deleted ? sqlDate(r.updatedAt) : 'NULL'})`,
+    });
+
+    // ---------- auditLogs (ফেজ ১ — append-only, কখনো ওভাররাইট নয়) ----------
+    applied.auditLogs = await bulkUpsert((ch.auditLogs || []) as Rec[], {
+      table: 'AuditLog',
+      cols: ['id', 'userId', 'userName', 'action', 'entity', 'entityId', 'beforeJson', 'afterJson', 'shopId', 'deviceId', 'at'],
+      row: r => `(${sqlStr(r.id)}, ${sqlNullableStr(r.userId)}, ${sqlStr(str(r.userName, ''))}, ${sqlStr(str(r.action, 'update'))}, ${sqlStr(str(r.entity, ''))}, ${sqlNullableStr(r.entityId)}, ${sqlNullableStr(r.beforeJson)}, ${sqlNullableStr(r.afterJson)}, ${sqlNullableStr(r.shopId)}, ${sqlStr(str(r.deviceId, ''))}, ${sqlDate(r.at ?? r.updatedAt)})`,
+      insertIgnore: true,
+    });
+
+    // ---------- পুল (ডেল্টা) — auditLogs বাদ (push-only) ----------
     const since = num(body.since);
     const where = since > 0 ? { updatedAt: { gt: new Date(since - 5 * 60_000) } } : undefined;
 
-    const [categories, items, customers, dues, returns] = await Promise.all([
+    const [categories, items, customers, dues, returns, users] = await Promise.all([
       where ? prisma.category.findMany({ where }) : prisma.category.findMany(),
       where ? prisma.item.findMany({ where }) : prisma.item.findMany(),
       where ? prisma.customer.findMany({ where }) : prisma.customer.findMany(),
       where ? prisma.dueLedger.findMany({ where }) : prisma.dueLedger.findMany(),
       where ? prisma.returnsLog.findMany({ where }) : prisma.returnsLog.findMany(),
+      where ? prisma.user.findMany({ where }) : prisma.user.findMany(),
     ]);
 
     const stamp = (u: Date | null): number => (u ? u.getTime() : 0);
 
-    return corsJson({
+    return json(req, {
       ok: true,
       serverTime: Date.now(),
       delta: since > 0,
       applied,
+      // ডিভাইস-ব্যাজ/ডিবাগের জন্য হালকা কনটেক্সট
+      auth: ctx.user ? { role: ctx.user.role, name: ctx.user.name } : 'bootstrap',
       data: {
         categories: categories.map(c => ({ ...c, updatedAt: stamp(c.updatedAt), deleted: c.deletedAt !== null })),
         items: items.map(i => ({ ...i, updatedAt: stamp(i.updatedAt), deleted: i.deletedAt !== null })),
         customers: customers.map(c => ({ ...c, updatedAt: stamp(c.updatedAt), deleted: c.deletedAt !== null })),
         dues: dues.map(d => ({ ...d, updatedAt: stamp(d.updatedAt), deleted: d.deletedAt !== null })),
         returns: returns.map(r => ({ ...r, updatedAt: stamp(r.updatedAt), deleted: r.deletedAt !== null })),
+        users: users.map(u => ({
+          ...u,
+          updatedAt: stamp(u.updatedAt),
+          deleted: u.deletedAt !== null,
+          lastLoginAt: stamp(u.lastLoginAt),
+          // সুরক্ষা: অন্য ইউজারের API টোকেন কখনো অন্য ডিভাইসে যায় না —
+          // (অফলাইন লগইনের জন্য passwordHash/pinHash থাকে — bcrypt one-way)
+          userToken: ctx.user && ctx.user.id === u.id ? u.userToken : '',
+        })),
       },
     });
   } catch (e) {
-    return corsJson({ ok: false, error: e instanceof Error ? e.message : 'Sync failed' }, { status: 500 });
+    if (e instanceof AuthError) {
+      return json(req, { ok: false, error: e.message, code: e.code }, { status: e.status });
+    }
+    return json(req, { ok: false, error: e instanceof Error ? e.message : 'Sync failed' }, { status: 500 });
   }
 }
 
-export async function OPTIONS(): Promise<Response> {
-  return new Response(null, { status: 204, headers: CORS_HEADERS });
+export async function OPTIONS(req: Request): Promise<Response> {
+  return preflight(req);
 }
 
-export async function GET(): Promise<Response> {
-  return corsJson({ ok: true, info: 'POST your offline changes here to sync with TiDB' });
+export async function GET(req: Request): Promise<Response> {
+  return json(req, { ok: true, info: 'POST your offline changes here to sync with TiDB (auth headers required)' });
 }

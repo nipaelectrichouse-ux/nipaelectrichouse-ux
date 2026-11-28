@@ -11,6 +11,7 @@ import { useUIStore } from '@/lib/uiStore';
 import { useActionsStore } from '@/lib/actionsStore';
 import { buildCatMap, getFullPath } from '@/lib/categoryUtils';
 import { genId, fmtDateSafe } from '@/lib/format';
+import { audit } from '@/lib/authClient';
 import type { CustomerRec, ExchangeItem } from '@/lib/types';
 
 export default function ReturnModal() {
@@ -141,6 +142,7 @@ export default function ReturnModal() {
     } else {
       await db.returns.put(rec);
     }
+    await audit('create', 'Return', rec.id, { after: { customerName: custName, returnedTotal: rec.returnedTotal, exchangedTotal: rec.exchangedTotal, netBalance: rec.netBalance } });
 
     actions.resetExchangeLists();
     setSettled(''); setRetNotes(''); setPickedCustId(null);
@@ -153,6 +155,7 @@ export default function ReturnModal() {
     if (!r) return;
     const rec = dirty({ ...r, deleted: 1 });
     await db.returns.put(rec);
+    await audit('delete', 'Return', rec.id, { before: { customerName: r.customerName, returnedTotal: r.returnedTotal } });
     showToast('রিটার্ন রেকর্ড মুছে ফেলা হয়েছে।');
   }
 

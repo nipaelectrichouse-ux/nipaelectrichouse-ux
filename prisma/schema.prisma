@@ -110,3 +110,65 @@ model ReturnsLog {
   @@index([customerId])
   @@index([returnCondition])
 }
+
+// ============================================================
+// ফেজ ০/১ (ERP v2) — নিরাপত্তা, ইউজার, রোল, অডিট
+// নতুন টেবিলগুলো /api রুট চালু হওয়ার সময় অটো-মাইগ্রেশনে
+// (CREATE TABLE IF NOT EXISTS) তৈরি হয় — TiDB-তে আলাদা push লাগে না।
+// ============================================================
+
+// ---------- ডিভাইস (প্রতি ইনস্টলের টোকেন; রিভোক করা যায়) ----------
+model Device {
+  id         String    @id // ক্লায়েন্ট জেনারেট
+  token      String    @default("") // ডিভাইস-লেভেল সিক্রেট
+  name       String    @default("")
+  platform   String    @default("") // android | web
+  appVersion String    @default("")
+  isActive   Boolean   @default(true)
+  firstSeenAt DateTime @default(now())
+  lastSeenAt  DateTime @default(now())
+  revokedAt   DateTime?
+
+  @@index([isActive])
+}
+
+// ---------- ইউজার (রোল + পারমিশন + অফলাইন লগইন) ----------
+model User {
+  id           String    @id
+  name         String
+  phone        String    @default("")
+  username     String    @unique
+  passwordHash String // bcrypt — অফলাইন লগইনের জন্য ক্লায়েন্টেও সিঙ্ক হয়
+  pinHash      String    @default("") // দ্রুত আনলক (bcrypt)
+  role         String    @default("staff_sales")
+  userToken    String    @default("") // প্রতি-ইউজার API টোকেন
+  shopId       String?
+  warehouseId  String?
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  @@index([role])
+  @@index([phone])
+}
+
+// ---------- অডিট লগ (append-only, পুশ-ওয়ানলি) ----------
+model AuditLog {
+  id         String   @id
+  userId     String?
+  userName   String   @default("")
+  action     String // create | update | delete | login | logout | print | export | adjust | approve | setup ...
+  entity     String   @default("")
+  entityId   String?
+  beforeJson String? // TEXT
+  afterJson  String? // TEXT
+  shopId     String?
+  deviceId   String   @default("")
+  at         DateTime @default(now())
+
+  @@index([at])
+  @@index([userId])
+  @@index([entity])
+}

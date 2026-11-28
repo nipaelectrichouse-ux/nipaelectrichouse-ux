@@ -8,6 +8,7 @@ import { computeRates, unitOptions, cardRateLines } from '@/lib/rateMath';
 import { getFullPath, catName, type CatMap } from '@/lib/categoryUtils';
 import { useUIStore } from '@/lib/uiStore';
 import { useActionsStore } from '@/lib/actionsStore';
+import { audit, useCan } from '@/lib/authClient';
 import { getPendingImageUrl } from '@/lib/imageStore';
 import { fmtDateShort, money } from '@/lib/format';
 import type { ItemRec } from '@/lib/types';
@@ -22,6 +23,12 @@ const SYS_LABELS: Record<string, { bn: string; en: string }> = {
 export default function ItemCard({ item, map }: { item: ItemRec; map: CatMap }) {
   const { lang, setPhotoItem, setEditingItem, setOpenModal, showToast, exchangePickMode } = useUIStore();
   const actions = useActionsStore();
+  // রোল-ভিত্তিক মিনি-অ্যাকশন (ফেজ ১) — যার পারমিশন নেই বাটনই দেখে না
+  const canEditPrice = useCan('price.edit');
+  const canEditMaster = useCan('masterdata.edit');
+  const canEdit = canEditPrice || canEditMaster;
+  const canCreate = useCan('masterdata.create');
+  const canDelete = useCan('masterdata.delete');
   const [qty, setQty] = useState('');
   const [unitIdx, setUnitIdx] = useState(0);
 
@@ -54,6 +61,7 @@ export default function ItemCard({ item, map }: { item: ItemRec; map: CatMap }) 
   async function toggleShortage() {
     const rec = dirty({ ...item, isShortage: !item.isShortage });
     await db.items.put(rec);
+    await audit('adjust', 'Item', item.id, { before: { isShortage: item.isShortage }, after: { isShortage: rec.isShortage } });
     showToast(rec.isShortage ? `🛒 অর্ডার লিস্টে যুক্ত: ${item.nameBn}` : `অর্ডার লিস্ট থেকে বাদ: ${item.nameBn}`);
   }
 
@@ -64,6 +72,7 @@ export default function ItemCard({ item, map }: { item: ItemRec; map: CatMap }) 
     copy.createdAt = new Date().toISOString();
     copy.isShortage = false;
     await db.items.put(copy);
+    await audit('create', 'Item', copy.id, { after: { nameBn: copy.nameBn, from: item.id } });
     showToast('আইটেম ক্লোন করা হয়েছে!');
   }
 
@@ -71,6 +80,7 @@ export default function ItemCard({ item, map }: { item: ItemRec; map: CatMap }) 
     if (!confirm('ডিলিট করতে চান?')) return;
     const rec = dirty({ ...item, deleted: 1 });
     await db.items.put(rec);
+    await audit('delete', 'Item', item.id, { before: { nameBn: item.nameBn, nameEn: item.nameEn } });
     showToast('আইটেম মুছে ফেলা হয়েছে / Item deleted.');
   }
 
@@ -145,9 +155,9 @@ export default function ItemCard({ item, map }: { item: ItemRec; map: CatMap }) 
             <div className="item-name">{name}</div>
             <div className="mini-actions">
               <button type="button" className={`btn-mini ${item.isShortage ? 'shortage-on' : ''}`} title="Order List" onClick={toggleShortage}>🛒</button>
-              <button type="button" className="btn-mini" title="Edit" onClick={() => { setEditingItem(item); setOpenModal('itemForm'); }}>✏️</button>
-              <button type="button" className="btn-mini" title="Clone" onClick={cloneItem}>📋</button>
-              <button type="button" className="btn-mini" title="Delete" onClick={deleteItem}>🗑️</button>
+              {canEdit && <button type="button" className="btn-mini" title="Edit" onClick={() => { setEditingItem(item); setOpenModal('itemForm'); }}>✏️</button>}
+              {canCreate && <button type="button" className="btn-mini" title="Clone" onClick={cloneItem}>📋</button>}
+              {canDelete && <button type="button" className="btn-mini" title="Delete" onClick={deleteItem}>🗑️</button>}
             </div>
           </div>
 

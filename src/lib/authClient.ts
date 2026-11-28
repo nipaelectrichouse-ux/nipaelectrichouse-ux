@@ -1,0 +1,354 @@
+'use client';
+
+// ============================================================
+// ক্লায়েন্ট-সাইড অথেনটিকেশন (ফেজ ০/১)
+//  • ডিভাইস-টোকেন: প্রতি ইনস্টলে একবার তৈরি — সব API কলের হেডারে যায়
+//  • ইউজার-টোকেন: লগইনের পর সব API কলের হেডারে যায়
+//  • অফলাইন লগইন: Dexie-র users টেবিলে bcrypt যাচাই (ইন্টারনেট ছাড়াই)
+//  • PIN আনলক: pinHash লোকালে যাচাই
+//  • audit(): গুরুত্বপূর্ণ mutation অডিট-লগ রেকর্ড লোকালে জমায় → পরে পুশ
+// ============================================================
+import { create } from 'zustand';
+import bcrypt from 'bcryptjs';
+import { db, dirty } from './dexie/db';
+import { getDeviceId } from './dexie/bootstrap';
+import { apiUrl } from './api';
+import { can } from './permissions';
+import { genId } from './format';
+import type { UserRec } from './types';
+import type { Role, Permission } from './permissions';
+
+const DEVICE_TOKEN_KEY = 'shop_device_token';
+const SESSION_KEY = 'shop_session_v2'; // { userId, userToken, name, role, username, pinHash }
+const LOCK_KEY = 'shop_lock_v2'; // '1' = লক করা (PIN দিয়ে খুলবে)
+
+/** রোল-ভিত্তিক UI-গেট: যার পারমিশন নেই এমন বাটন দেখাবেই না */
+export function useCan(permission: Permission): boolean {
+  const role = useAuthStore((s) => s.user?.role);
+  return can(role, permission);
+}
+
+export interface SessionUser {
+  userId: string;
+  userToken: string;
+  name: string;
+  username: string;
+  role: Role;
+  pinHash: string;
+}
+
+// ---------- ডিভাইস টোকেন ----------
+function randomToken(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function getDeviceToken(): string {
+  try {
+    let t = localStorage.getItem(DEVICE_TOKEN_KEY);
+    if (!t) { t = 'dt_' + randomToken(); localStorage.setItem(DEVICE_TOKEN_KEY, t); }
+    return t;
+  } catch {
+    return 'dt_fallback_' + Date.now();
+  }
+}
+
+export function deviceName(): string {
+  try {
+    const ua = navigator.userAgent || '';
+    if (/android/i.test(ua)) return 'Android ডিভাইস';
+    if (/iphone|ipad/i.test(ua)) return 'iOS ডিভাইস';
+    return 'ওয়েব ব্রাউজার';
+  } catch { return 'অজানা'; }
+}
+
+/** সব API কলে যাওয়া অথ-হেডার (ডিভাইস + লগইন-কৃত হলে ইউজার) */
+export function authHeaders(includeUser = true): Record<string, string> {
+  const h: Record<string, string> = {
+    'X-Device-Id': '',
+    'X-Device-Token': '',
+    'X-Device-Name': deviceName().slice(0, 60),
+    'X-Device-Platform': typeof window !== 'undefined' && /android/i.test(navigator.userAgent || '') ? 'android' : 'web',
+  };
+  // deviceId (bootstrap-জেনারেটেড) localStorage ক্যাশ থেকে sync-ভাবে
+  try {
+    const cached = localStorage.getItem('shop_device_id_cache');
+    if (cached) h['X-Device-Id'] = cached;
+  } catch { /* ignore */ }
+  h['X-Device-Token'] = getDeviceToken();
+  if (includeUser) {
+    const s = loadSession();
+    if (s) {
+      h['X-User-Id'] = s.userId;
+      h['X-User-Token'] = s.userToken;
+    }
+  }
+  return h;
+}
+
+// ---------- সেশন ----------
+function loadSession(): SessionUser | null {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as SessionUser;
+  } catch { return null; }
+}
+
+function saveSession(s: SessionUser | null): void {
+  try {
+    if (s) localStorage.setItem(SESSION_KEY, JSON.stringify(s));
+    else localStorage.removeItem(SESSION_KEY);
+  } catch { /* quota */ }
+}
+
+export function isLocked(): boolean {
+  try { return sessionStorage.getItem(LOCK_KEY) === '1'; } catch { return false; }
+}
+export function setLocked(v: boolean): void {
+  try {
+    if (v) sessionStorage.setItem(LOCK_KEY, '1');
+    else sessionStorage.removeItem(LOCK_KEY);
+  } catch { /* ignore */ }
+}
+
+// ---------- অথ স্টোর ----------
+type AuthPhase = 'boot' | 'setup' | 'login' | 'pin' | 'ready' | 'offline-first-login';
+
+interface AuthStore {
+  phase: AuthPhase;
+  user: SessionUser | null;
+  booting: boolean;
+  serverUsersExist: boolean | null; // null = অজানা (অফলাইন)
+  bootError: string | null;
+  set: (p: Partial<Omit<AuthStore, 'set' | 'init' | 'login' | 'setupAccount' | 'unlockPin' | 'logout' | 'lock'>>) => void;
+  init: () => Promise<void>;
+  login: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  setupAccount: (name: string, username: string, password: string, phone: string, pin: string) => Promise<{ ok: boolean; error?: string }>;
+  unlockPin: (pin: string) => Promise<{ ok: boolean; error?: string }>;
+  logout: () => Promise<void>;
+  lock: () => void;
+}
+
+export const useAuthStore = create<AuthStore>((set, get) => ({
+  phase: 'boot',
+  user: null,
+  booting: true,
+  serverUsersExist: null,
+  bootError: null,
+  set: (p) => set(p),
+
+  // ---------- অ্যাপ চালু: সার্ভার স্টেট + লোকাল সেশন ----------
+  init: async () => {
+    if (!get().booting && get().phase !== 'boot') return;
+    // deviceId ক্যাশ করি (authHeaders-এ সিঙ্ক ব্যবহারের জন্য)
+    try {
+      const did = await getDeviceId();
+      localStorage.setItem('shop_device_id_cache', did);
+    } catch { /* ignore */ }
+
+    let usersExist: boolean | null = null;
+    try {
+      const res = await fetch(apiUrl('/api/auth'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders(false) },
+        body: JSON.stringify({ action: 'status' }),
+      });
+      if (res.ok) {
+        const j = (await res.json()) as { ok?: boolean; usersExist?: boolean };
+        if (j.ok) usersExist = !!j.usersExist;
+      }
+    } catch { /* অফলাইন */ }
+    set({ serverUsersExist: usersExist });
+
+    const local = loadSession();
+    if (local) {
+      set({ user: local, phase: isLocked() && local.pinHash ? 'pin' : 'ready', booting: false });
+      return;
+    }
+    // লোকাল সেশন নেই → লগইন/সেটআপ
+    if (usersExist === true) {
+      set({ phase: 'login', booting: false });
+    } else if (usersExist === false) {
+      // সার্ভারে এখনো কোনো ইউজার নেই — অফলাইন হলে লোকাল ইউজার আছে কি না দেখি
+      const localCount = await db.users.filter(u => !u.deleted).count();
+      if (localCount > 0) set({ phase: 'offline-first-login', booting: false });
+      else set({ phase: 'setup', booting: false });
+    } else {
+      // সার্ভার অজানা/অফলাইন — লোকাল ইউজার থাকলে অফলাইন লগইন
+      const localCount = await db.users.filter(u => !u.deleted).count();
+      if (localCount > 0) set({ phase: 'offline-first-login', booting: false });
+      else set({ phase: 'login', bootError: 'ইন্টারনেট নেই — প্রথমবার লগইনে ইন্টারনেট লাগবে', booting: false });
+    }
+  },
+
+  // ---------- লগইন (অনলাইন প্রথম; না হলে অফলাইন যাচাই) ----------
+  login: async (username, password) => {
+    const key = username.trim().toLowerCase();
+    if (!key || !password) return { ok: false, error: 'ইউজারনেম ও পাসওয়ার্ড দিন' };
+
+    // ১) অনলাইন চেষ্টা
+    try {
+      const res = await fetch(apiUrl('/api/auth'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders(false) },
+        body: JSON.stringify({ action: 'login', username: key, password }),
+      });
+      const j = (await res.json()) as {
+        ok?: boolean; error?: string;
+        user?: { id: string; name: string; username: string; role: Role; userToken: string; pinHash: string };
+      };
+      if (res.ok && j.ok && j.user) {
+        const s: SessionUser = {
+          userId: j.user.id, userToken: j.user.userToken, name: j.user.name,
+          username: j.user.username, role: j.user.role, pinHash: j.user.pinHash || '',
+        };
+        saveSession(s); setLocked(false);
+        set({ user: s, phase: 'ready', serverUsersExist: true });
+        await syncUserIntoDexie(j.user.id);
+        await audit('login', 'User', j.user.id);
+        return { ok: true };
+      }
+      if (res.status >= 400 && res.status < 500 && j.error) {
+        return { ok: false, error: j.error }; // সার্ভার বলল: ভুল ক্রেডেনশিয়াল
+      }
+      // ৫xx/নেটওয়ার্ক — অফলাইন ফলব্যাকে যাই
+    } catch { /* অফলাইন */ }
+
+    // ২) অফলাইন: Dexie-র ইউজারদের bcrypt যাচাই
+    try {
+      const users = await db.users.filter(u => !u.deleted && u.isActive).toArray();
+      const u = users.find(x => x.username.toLowerCase() === key || x.phone === key);
+      if (!u) return { ok: false, error: 'ইউজার পাওয়া যায়নি (অফলাইন)' };
+      const ok = await bcrypt.compare(password, u.passwordHash);
+      if (!ok) return { ok: false, error: 'পাসওয়ার্ড ভুল (অফলাইন যাচাই)' };
+      if (!u.userToken) return { ok: false, error: 'এই ডিভাইসে এই ইউজারের টোকেন নেই — অনলাইনে একবার লগইন করুন' };
+      const s: SessionUser = {
+        userId: u.id, userToken: u.userToken, name: u.name,
+        username: u.username, role: u.role, pinHash: u.pinHash || '',
+      };
+      saveSession(s); setLocked(false);
+      set({ user: s, phase: 'ready' });
+      await audit('login_offline', 'User', u.id);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : 'লগইন ব্যর্থ' };
+    }
+  },
+
+  // ---------- প্রথমবার সেটআপ (মালিক-অ্যাকাউন্ট) ----------
+  setupAccount: async (name, username, password, phone, pin) => {
+    try {
+      const res = await fetch(apiUrl('/api/auth'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders(false) },
+        body: JSON.stringify({ action: 'setup', name, username, password, phone, pin }),
+      });
+      const j = (await res.json()) as {
+        ok?: boolean; error?: string;
+        user?: { id: string; name: string; username: string; role: Role; userToken: string; pinHash: string; phone: string };
+      };
+      if (!res.ok || !j.ok || !j.user) return { ok: false, error: j.error || 'সেটআপ ব্যর্থ' };
+
+      const u = j.user;
+      const s: SessionUser = {
+        userId: u.id, userToken: u.userToken, name: u.name,
+        username: u.username, role: u.role, pinHash: u.pinHash || '',
+      };
+      saveSession(s); setLocked(false);
+      set({ user: s, phase: 'ready', serverUsersExist: true });
+      await syncUserIntoDexie(u.id);
+      await audit('setup', 'User', u.id);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : 'নেটওয়ার্ক ত্রুটি — ইন্টারনেট লাগবে সেটআপে' };
+    }
+  },
+
+  // ---------- PIN আনলক ----------
+  unlockPin: async (pin) => {
+    const s = get().user || loadSession();
+    if (!s) return { ok: false, error: 'সেশন নেই — আবার লগইন করুন' };
+    if (!s.pinHash) return { ok: false, error: 'পিন সেট করা নেই — পাসওয়ার্ড দিয়ে লগইন করুন' };
+    const ok = await bcrypt.compare(pin, s.pinHash);
+    if (!ok) return { ok: false, error: 'ভুল পিন!' };
+    setLocked(false);
+    set({ phase: 'ready' });
+    return { ok: true };
+  },
+
+  // ---------- লগআউট / লক ----------
+  logout: async () => {
+    const s = get().user;
+    if (s) {
+      await audit('logout', 'User', s.userId);
+      try {
+        await fetch(apiUrl('/api/auth'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders(true) },
+          body: JSON.stringify({ action: 'logout' }),
+        });
+      } catch { /* অফলাইন — ঠিক আছে */ }
+    }
+    saveSession(null); setLocked(false);
+    set({ user: null, phase: 'login' });
+  },
+
+  lock: () => {
+    if (!get().user) return;
+    setLocked(true);
+    set({ phase: 'pin' });
+  },
+}));
+
+/** লগইনের পর ইউজার-রেকর্ড Dexie-তে আনা নিশ্চিত (পরের অফলাইন লগইনের জন্য) */
+async function syncUserIntoDexie(userId: string): Promise<void> {
+  try {
+    const res = await fetch(apiUrl('/api/sync'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders(true) },
+      body: JSON.stringify({ deviceId: await getDeviceId(), since: 0 }),
+    });
+    const j = (await res.json()) as { ok?: boolean; data?: { users?: unknown[] } };
+    if (j.ok && j.data?.users) {
+      const users = j.data.users as UserRec[];
+      const me = users.find(u => u.id === userId);
+      if (me) {
+        // যারা অন্য — তাদের userToken সার্ভার খালি পাঠায়; লোকালে রাখা নিরাপদ (নিজের ডিভাইসে যাচাই হয় না)
+        await db.users.bulkPut(users.map(u => ({ ...u, userToken: u.id === userId ? u.userToken : (u.userToken || '') })));
+        const s = loadSession();
+        if (s && me.userToken) { s.userToken = me.userToken; saveSession(s); }
+      }
+    }
+  } catch { /* অফলাইন — পরের সিঙ্কে আসবে */ }
+}
+
+// ---------- ক্লায়েন্ট অডিট হেল্পার ----------
+/** গুরুত্বপূর্ণ mutation-এ কল করুন — লোকাল Dexie-তে জমে, পরে সার্ভারে append-only পুশ হয় */
+export async function audit(
+  action: string,
+  entity: string,
+  entityId?: string | null,
+  extra?: { before?: unknown; after?: unknown; shopId?: string | null }
+): Promise<void> {
+  try {
+    const s = useAuthStore.getState().user;
+    const deviceId = await getDeviceId().catch(() => 'unknown');
+    const rec: import('./types').AuditRec = dirty({
+      id: genId(),
+      userId: s?.userId ?? null,
+      userName: s?.name ?? 'অজানা ইউজার',
+      action: action.slice(0, 40),
+      entity: entity.slice(0, 40),
+      entityId: entityId ?? null,
+      beforeJson: extra?.before === undefined ? null : JSON.stringify(extra.before).slice(0, 4000),
+      afterJson: extra?.after === undefined ? null : JSON.stringify(extra.after).slice(0, 4000),
+      shopId: extra?.shopId ?? null,
+      deviceId,
+      at: Date.now(),
+      synced: 0, updatedAt: Date.now(), deleted: 0,
+    });
+    await db.auditLogs.put(rec);
+  } catch { /* অডিট-ফেল মূল ফ্লো ভাঙবে না */ }
+}

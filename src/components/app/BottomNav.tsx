@@ -1,8 +1,10 @@
 'use client';
 
 // ৬-বাটন বটম নেভিগেশন — PHP-র হুবহু (ব্যাজসহ)
+// ফেজ ১: রোল-ভিত্তিক — টুলস (ব্যাকআপ/বাল্ক-প্রাইস) শুধু ম্যানেজার+
 import { useUIStore } from '@/lib/uiStore';
 import { useActionsStore } from '@/lib/actionsStore';
+import { useCan } from '@/lib/authClient';
 
 export default function BottomNav({
   customerCount, defectiveCount, totalDue, shortageCount,
@@ -11,6 +13,7 @@ export default function BottomNav({
   const drafts = useActionsStore((s) => s.drafts);
   const activeDraft = useActionsStore((s) => s.drafts[s.activeDraftIndex]);
   const memoItems = activeDraft?.items.length ?? 0;
+  const canTools = useCan('backup.manage');
 
   return (
     <nav className="bottom-nav" aria-label="প্রধান নেভিগেশন">
@@ -65,15 +68,17 @@ export default function BottomNav({
         {shortageCount > 0 && <span className="nav-badge">{shortageCount}</span>}
       </button>
 
-      <button
-        type="button"
-        className={`nav-item ${openModal === 'tools' ? 'nav-active' : ''}`}
-        onClick={() => setOpenModal('tools')}
-      >
-        <span className="ico">⚙️</span>
-        <span>টুলস</span>
-        {drafts.length > 1 && <span className="nav-badge" style={{ background: '#0284c7' }}>D{drafts.length}</span>}
-      </button>
+      {canTools && (
+        <button
+          type="button"
+          className={`nav-item ${openModal === 'tools' ? 'nav-active' : ''}`}
+          onClick={() => setOpenModal('tools')}
+        >
+          <span className="ico">⚙️</span>
+          <span>টুলস</span>
+          {drafts.length > 1 && <span className="nav-badge" style={{ background: '#0284c7' }}>D{drafts.length}</span>}
+        </button>
+      )}
     </nav>
   );
 }

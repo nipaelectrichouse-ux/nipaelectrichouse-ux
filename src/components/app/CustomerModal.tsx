@@ -8,6 +8,7 @@ import { useCustomers, useDues } from '@/hooks/useAppData';
 import { useUIStore } from '@/lib/uiStore';
 import { buildMemoPrintHtml, triggerPrintHtml } from '@/lib/print';
 import { fmtDate, fmtDateSafe, genId } from '@/lib/format';
+import { audit } from '@/lib/authClient';
 import type { CustomerRec } from '@/lib/types';
 
 const TYPES = [
@@ -79,6 +80,7 @@ export default function CustomerModal() {
         }
       });
       showToast('কাস্টমার আপডেট হয়েছে!');
+      await audit('update', 'Customer', rec.id, { before: { name: editing.name, phone: editing.phone }, after: { name: rec.name, phone: rec.phone } });
       resetForm();
     } else {
       const rec = dirty({
@@ -86,6 +88,7 @@ export default function CustomerModal() {
         createdAt: new Date().toISOString(), synced: 0, updatedAt: Date.now(), deleted: 0,
       });
       await db.customers.put(rec);
+      await audit('create', 'Customer', rec.id, { after: { name: rec.name, phone: rec.phone } });
       showToast(`নতুন কাস্টমার যুক্ত হয়েছে! (ID #${rec.id})`);
     }
     resetForm();
@@ -95,6 +98,7 @@ export default function CustomerModal() {
     if (!confirm(`${c.name} — ডিলিট করতে চান?`)) return;
     const rec = dirty({ ...c, deleted: 1 });
     await db.customers.put(rec);
+    await audit('delete', 'Customer', rec.id, { before: { name: c.name, phone: c.phone } });
     showToast('কাস্টমার মুছে ফেলা হয়েছে।');
   }
 
