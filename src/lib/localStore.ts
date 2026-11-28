@@ -9,7 +9,6 @@ const LEGACY_DRAFT_KEY = 'shop_memo_cart';
 const UI_STATE_KEY = 'shop_ui_state';
 const ACTIVE_MODAL_KEY = 'shop_active_modal';
 const MEMO_OPEN_KEY = 'shop_full_memo_open';
-const PIN_KEY = 'shop_pin_ok';
 const API_BASE_KEY = 'shop_api_base';
 
 export function makeBlankDraft(n: number): MemoDraft {
@@ -104,16 +103,10 @@ export function saveMemoOpen(open: boolean): void {
   if (open) sessionStorage.setItem(MEMO_OPEN_KEY, '1'); else sessionStorage.removeItem(MEMO_OPEN_KEY);
 }
 
-// ---------- PIN লক ----------
-export function isUnlocked(): boolean {
-  if (typeof window === 'undefined') return false;
-  return sessionStorage.getItem(PIN_KEY) === '1' || localStorage.getItem(PIN_KEY) === '1';
-}
-export function setUnlocked(v: boolean): void {
-  if (typeof window === 'undefined') return;
-  if (v) { localStorage.setItem(PIN_KEY, '1'); sessionStorage.setItem(PIN_KEY, '1'); }
-  else { localStorage.removeItem(PIN_KEY); sessionStorage.removeItem(PIN_KEY); }
-}
+// ---------- PIN লক (লেগেসি v1) ----------
+// ফেজ ১-এ isUnlocked/setUnlocked সরিয়ে দেওয়া হয়েছে — লগইন এখন
+// useAuthStore (src/lib/authClient.ts) দিয়ে। পুরনো মুছে ফেলা মানগুলো
+// যদি কোথাও পড়ে থাকে, তা এখানে ক্ষতি করবে না।
 
 // ---------- সার্ভার URL ওভাররাইড (Tools) ----------
 export function getApiBaseOverride(): string | null {

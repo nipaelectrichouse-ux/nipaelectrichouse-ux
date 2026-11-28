@@ -149,7 +149,7 @@ export default function LoginScreen() {
 function SyncRow({ state, online, pending }: { state: string; online: boolean; pending: number }) {
   return (
     <div className="login-syncrow">
-      <StatusPill state={state} online={online} pending={pending} onClick={() => void fetch(apiUrl('/api/health'))} />
+      <StatusPill state={state} online={online} pending={pending} onClick={() => { void fetch(apiUrl('/api/health')).catch(() => {}); }} />
     </div>
   );
 }

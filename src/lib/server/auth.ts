@@ -99,12 +99,19 @@ function clientIp(req: Request): string {
 export interface VerifyOpts {
   /** ট্রানজিশন: ইউজার টেবিল খালি থাকলে (প্রথমবার সেটআপ হয়নি) anonymous রিকোয়েস্ট ঢুকতে দেয় */
   allowBootstrap?: boolean;
+  /** ডাটা-প্লেন (sync/upload): ইউজার তৈরি হয়ে গেলে বৈধ ইউজার-টোকেন বাধ্যতামূলক */
+  requireUser?: boolean;
 }
 
 /**
  * হেডার থেকে ডিভাইস+ইউজার যাচাই।
- *  • x-device-id + x-device-token → Device টেবিলে (না থাকলে অটো-রেজিস্টার)। revoked → 401
- *  • x-user-id + x-user-token → User টেবিলে। invalid/inactive/deleted → 401
+ *  • x-user-id + x-user-token → User টেবিলে যাচাই হয় (আগে — ডিভাইস রি-বাইন্ডে লাগে)
+ *  • x-device-id + x-device-token → Device টেবিলে।
+ *    - নতুন ডিভাইস: অটো-রেজিস্টার (কিন্তু সেটআপ-পরবর্তী পৃথিবীতে বৈধ ইউজার-টোকেন
+ *      ছাড়া কিছুই পায় না — নিচের "requireUser" দেখুন)
+ *    - টোকেন মিসম্যাচ: বৈধ ইউজার-টোকেন থাকলে re-bind (রি-ইনস্টল), না হলে 401
+ *  • requireUser: ডাটা-প্লেন (sync/upload) — একবার ইউজার তৈরি হয়ে গেলে
+ *    anonymous রিকোয়েস্ট সম্পূর্ণ বন্ধ (bootstrap ট্রানজিশন শেষ)
  */
 export async function verifyAuth(req: Request, opts: VerifyOpts = {}): Promise<AuthContext> {
   await ensureSchema();
@@ -114,13 +121,37 @@ export async function verifyAuth(req: Request, opts: VerifyOpts = {}): Promise<A
   const userId = (req.headers.get('x-user-id') || '').trim();
   const userToken = (req.headers.get('x-user-token') || '').trim();
 
+  const usersTotal = await prisma.user.count({ where: { deletedAt: null } });
+
+  // ---------- ইউজার-টোকেন আগে যাচাই (ডিভাইস রি-বাইন্ডের ভিত্তি) ----------
+  let user: AuthContext['user'] = null;
+  if (userId || userToken) {
+    if (!userId || !userToken) {
+      throw new AuthError('অসম্পূর্ণ ইউজার টোকেন / Incomplete user credentials', 401, 'BAD_USER');
+    }
+    const u = await prisma.user.findFirst({
+      where: { id: userId, userToken, deletedAt: null },
+    });
+    if (!u || !u.isActive || !u.userToken) {
+      throw new AuthError('ইউজার অনুমোদিত নয় / Invalid user token', 401, 'USER_INVALID');
+    }
+    user = {
+      id: u.id, name: u.name, username: u.username, role: u.role,
+      shopId: u.shopId, warehouseId: u.warehouseId,
+    };
+  }
+
   if (!deviceId || !deviceToken) {
-    const total = await prisma.user.count({ where: { deletedAt: null } });
-    if (total === 0 && opts.allowBootstrap) {
+    if (usersTotal === 0 && opts.allowBootstrap) {
       // সেটআপ-পূর্ব পৃথিবী: প্রথম ইউজার তৈরির আগ পর্যন্ত পুরনো v1 ক্লায়েন্ট সিঙ্ক করতে পারে
-      return { deviceId: 'bootstrap', user: null };
+      return { deviceId: 'bootstrap', user };
     }
     throw new AuthError('অনুমোদন প্রয়োজন — অ্যাপ আপডেট করে লগইন করুন / Authentication required', 401, 'NO_DEVICE');
+  }
+
+  // ---------- ডাটা-প্লেন বন্ধ (ইউজার তৈরি হয়ে গেলে anonymous/শুধু-ডিভাইস বন্ধ) ----------
+  if (!user && opts.requireUser && usersTotal > 0) {
+    throw new AuthError('লগইন প্রয়োজন — অ্যাপে ঢুকে লগইন করুন / Login required', 401, 'LOGIN_REQUIRED');
   }
 
   // ---- ডিভাইস: রেজিস্টার/হার্টবিট/রিভোক-চেক ----
@@ -146,35 +177,23 @@ export async function verifyAuth(req: Request, opts: VerifyOpts = {}): Promise<A
     throw new AuthError('এই ডিভাইস নিষ্ক্রিয় করা হয়েছে / Device revoked', 401, 'DEVICE_REVOKED');
   }
   if (dev.token && dev.token !== deviceToken) {
-    // টোকেন রিসেট হয়েছে (ডিভাইস রি-ইনস্টল) — নতুন টোকেন গ্রহণ
-    await prisma.device.update({ where: { id: deviceId }, data: { token: deviceToken, isActive: true, revokedAt: null } });
-  }
-
-  // ---- ইউজার (ঐচ্ছিক হেডার; দিলে অবশ্যই বৈধ হতে হবে) ----
-  let user: AuthContext['user'] = null;
-  if (userId || userToken) {
-    if (!userId || !userToken) {
-      throw new AuthError('অসম্পূর্ণ ইউজার টোকেন / Incomplete user credentials', 401, 'BAD_USER');
+    // টোকেন মিসম্যাচ — শুধু বৈধ ইউজার-টোকেনধারী (রি-ইনস্টল করা আসল ইউজার) রি-বাইন্ড পারে
+    if (user) {
+      await prisma.device.update({ where: { id: deviceId }, data: { token: deviceToken, isActive: true, revokedAt: null } });
+    } else {
+      throw new AuthError('ডিভাইস টোকেন ভুল / Invalid device token', 401, 'DEVICE_TOKEN');
     }
-    const u = await prisma.user.findFirst({
-      where: { id: userId, userToken, deletedAt: null },
-    });
-    if (!u || !u.isActive || !u.userToken) {
-      throw new AuthError('ইউজার অনুমোদিত নয় / Invalid user token', 401, 'USER_INVALID');
-    }
-    user = {
-      id: u.id, name: u.name, username: u.username, role: u.role,
-      shopId: u.shopId, warehouseId: u.warehouseId,
-    };
   }
 
   return { deviceId: dev.id, user };
 }
 
-/** রেট লিমিট + যাচাই একসাথে — প্রতিটি সংবেদনশীল রুটের জন্য */
+/** রেট লিমিট + যাচাই একসাথে — প্রতিটি সংবেদনশীল রুটের জন্য
+ *  রেট-লিমিট কী: IP + deviceId মিলিয়ে (ডিভাইস-আইডি ঘুরিয়ে বাইপাস আটকাতে IP-ও কী-তে) */
 export async function guard(req: Request, opts: VerifyOpts = {}): Promise<AuthContext> {
-  const deviceId = (req.headers.get('x-device-id') || '').trim() || clientIp(req);
-  if (rateLimited(deviceId)) {
+  const deviceId = (req.headers.get('x-device-id') || '').trim() || 'no-device';
+  const key = `${clientIp(req)}:${deviceId}`;
+  if (rateLimited(key)) {
     throw new AuthError('অনেক বেশি রিকোয়েস্ট — এক মিনিট পরে চেষ্টা করুন / Too many requests', 429, 'RATE');
   }
   return verifyAuth(req, opts);

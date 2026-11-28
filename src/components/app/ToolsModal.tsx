@@ -11,6 +11,7 @@ import { useSyncStore, syncNow, forceFullResync } from '@/lib/dexie/sync';
 import { getAllDescendantIds, buildCatMap } from '@/lib/categoryUtils';
 import { getApiBaseOverride, setApiBaseOverride } from '@/lib/localStore';
 import { getApiBase } from '@/lib/api';
+import { audit } from '@/lib/authClient';
 
 const DEFAULT_COLORS = ['#0f766e', '#0284c7', '#7c3aed', '#db2777', '#ea580c', '#16a34a', '#4f46e5', '#b45309', '#0d9488', '#dc2626'];
 
@@ -60,6 +61,7 @@ export default function ToolsModal() {
       }
     });
     showToast(`নির্বাচিত ব্যাচের খুচরা রেট থেকে ${disc}% ডিসকাউন্টে পাইকারি রেট সেট হয়েছে! (${n} আইটেম)`);
+    await audit('adjust', 'Item', null, { after: { batchDiscount: disc + '%', affected: n } });
   }
 
   async function applyBulkPrice() {
@@ -86,6 +88,7 @@ export default function ToolsModal() {
       }
     });
     showToast(`বাল্ক দাম ${bulkDir === '+' ? 'বাড়ানো' : 'কমানো'} হয়েছে! (${n} আইটেম)`);
+    await audit('adjust', 'Item', null, { after: { bulkPrice: `${bulkDir}${val}${bulkType === 'percent' ? '%' : '৳'}`, affected: n } });
   }
 
   async function generateQR() {
@@ -123,6 +126,7 @@ export default function ToolsModal() {
     a.download = `electric_shop_backup_${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
+    await audit('export', 'Backup', null, { after: { items: its.length, dues: dues.length } });
     showToast('ব্যাকআপ ডাউনলোড হচ্ছে (JSON)...');
   }
 
@@ -160,6 +164,7 @@ export default function ToolsModal() {
         }
       });
       showToast(`ব্যাকআপ রিস্টোর সফল হয়েছে! (~${added} রেকর্ড)`);
+      await audit('update', 'Backup', null, { after: { restored: added, file: file.name } });
     } catch (err) {
       showToast('রিস্টোর ব্যর্থ: ' + (err instanceof Error ? err.message : 'JSON ভুল ফরম্যাট'), 'error');
     }
@@ -204,6 +209,7 @@ export default function ToolsModal() {
               if (!confirm('ফুল রি-সিঙ্ক: এই ফোনের সব ডাটা সার্ভারে আবার পাঠিয়ে সার্ভারের ভাঙা ডাটা ঠিক হবে। চালিয়ে যাবেন?')) return;
               forceFullResync().then(() => {
                 showToast('✅ ফুল রি-সিঙ্ক সম্পন্ন — সার্ভারের ডাটা মেরামত হয়েছে');
+                void audit('adjust', 'Sync', null, { after: { fullResync: true } });
               }).catch(() => showToast('ফুল রি-সিঙ্ক ব্যর্থ — আবার চেষ্টা করুন', 'error'));
             }}
           >

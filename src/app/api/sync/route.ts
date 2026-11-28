@@ -66,7 +66,8 @@ async function guardUsersPush(pushUsers: Rec[], ctx: { user: { id: string; role:
       !same(r.role, existing.role) ||
       !same(r.username, existing.username) ||
       !same(r.userToken, existing.userToken) ||
-      !same(r.isActive ?? true, existing.isActive)
+      !same(r.isActive ?? true, existing.isActive) ||
+      !same(r.deleted ?? false, existing.deletedAt !== null) // নিজের অ্যাকাউন্ট সেলফ-ডিলিট নয়
     ) {
       throw new AuthError('নিজের রোল/অ্যাকাউন্ট-স্ট্যাটাস বদলানো যায় না / Cannot self-escalate', 403, 'USER_PUSH');
     }
@@ -91,7 +92,8 @@ function epochMs(v: unknown): number | null {
 function sqlDate(v: unknown): string {
   const n = epochMs(v);
   if (n === null) return 'NULL';
-  return `'${new Date(n).toISOString().slice(0, 19).replace('T', ' ')}'`;
+  // DATETIME(3): ms প্রিসিশন রাখে — LWW একই-সেকেন্ড টাই কমায়
+  return `'${new Date(n).toISOString().slice(0, 23).replace('T', ' ')}'`;
 }
 
 function sqlStr(v: unknown): string {
@@ -114,6 +116,8 @@ interface TableSpec {
   row: (r: Rec) => string;
   /** auditLogs-এর মতো append-only টেবিল — আপসার্ট নয়, ডুপ্লিকেট স্কিপ */
   insertIgnore?: boolean;
+  /** সংবেদনশীল কলাম: '[hidden]'/খালি ভ্যালু ফেরত এলে সার্ভারের আসল মান রক্ষা করে */
+  colGuards?: Record<string, boolean>;
 }
 async function bulkUpsert(recs: Rec[], spec: TableSpec): Promise<number> {
   if (recs.length === 0) return 0;
@@ -127,11 +131,24 @@ async function bulkUpsert(recs: Rec[], spec: TableSpec): Promise<number> {
     } else {
       const upd = spec.cols.map(c => {
         if (c === 'updatedAt') return `\`updatedAt\` = IF(VALUES(\`updatedAt\`) >= \`updatedAt\`, VALUES(\`updatedAt\`), \`updatedAt\`)`;
+        if (spec.colGuards?.[c]) {
+          // পুশ করা মান '[hidden]'/খালি কিন্তু সার্ভারে আসল মান আছে → সার্ভারেরটাই থাকবে
+          return `\`${c}\` = IF(VALUES(\`${c}\`) IN ('[hidden]', '') AND \`${c}\` <> '', \`${c}\`, IF(VALUES(\`updatedAt\`) >= \`updatedAt\`, VALUES(\`${c}\`), \`${c}\`))`;
+        }
         return `\`${c}\` = IF(VALUES(\`updatedAt\`) >= \`updatedAt\`, VALUES(\`${c}\`), \`${c}\`)`;
       }).join(', ');
       sql = `INSERT INTO \`${spec.table}\` (\`${spec.cols.join('`, `')}\`) VALUES ${chunk.join(', ')} ON DUPLICATE KEY UPDATE ${upd}`;
     }
-    await prisma.$executeRawUnsafe(sql);
+    try {
+      await prisma.$executeRawUnsafe(sql);
+    } catch (e) {
+      // username UNIQUE সংঘর্ষ → স্পষ্ট 409
+      const msg = e instanceof Error ? e.message : String(e);
+      if (spec.table === 'User' && /Duplicate entry|UNIQUE KEY|ER_DUP_ENTRY/i.test(msg)) {
+        throw new AuthError('একই ইউজারনেম আগেই আছে — অন্য নাম দিন / Duplicate username', 409, 'DUP_USERNAME');
+      }
+      throw e;
+    }
   }
   return recs.length;
 }
@@ -145,8 +162,8 @@ export async function POST(req: Request): Promise<Response> {
   const applied = { categories: 0, items: 0, customers: 0, dues: 0, returns: 0, users: 0, auditLogs: 0 };
 
   try {
-    // ---------- ফেজ ০: যাচাই ----------
-    const ctx = await guard(req, { allowBootstrap: true });
+    // ---------- ফেজ ০: যাচাই (বৈধ ইউজার-টোকেন বাধ্যতামূলক — প্রথম সেটআপের পর) ----------
+    const ctx = await guard(req, { allowBootstrap: true, requireUser: true });
 
     // ---------- ফেজ ১: user-push সুরক্ষা-গার্ড (সবকিছুর আগে) ----------
     await guardUsersPush((ch.users || []) as Rec[], ctx);
@@ -187,11 +204,18 @@ export async function POST(req: Request): Promise<Response> {
     });
 
     // ---------- users (ফেজ ১) ----------
-    // নোট: username UNIQUE — ভিন্ন id-তে একই username এলে MySQL এরর দেবে (ইচ্ছাকৃত সুরক্ষা)
+    // নোট: username UNIQUE — ভিন্ন id-তে একই username এলে 409 (নিচে catch)
     applied.users = await bulkUpsert((ch.users || []) as Rec[], {
       table: 'User',
       cols: ['id', 'name', 'phone', 'username', 'passwordHash', 'pinHash', 'role', 'userToken', 'shopId', 'warehouseId', 'isActive', 'lastLoginAt', 'createdAt', 'updatedAt', 'deletedAt'],
       row: r => `(${sqlStr(r.id)}, ${sqlStr(r.name)}, ${sqlStr(r.phone)}, ${sqlStr(str(r.username).toLowerCase())}, ${sqlStr(r.passwordHash)}, ${sqlStr(r.pinHash)}, ${sqlStr(str(r.role, 'staff_sales'))}, ${sqlStr(r.userToken)}, ${sqlNullableStr(r.shopId)}, ${sqlNullableStr(r.warehouseId)}, ${sqlBool(r.isActive ?? true)}, ${sqlDate(r.lastLoginAt)}, ${sqlDate(r.createdAt ?? r.updatedAt)}, ${sqlDate(r.updatedAt)}, ${r.deleted ? sqlDate(r.updatedAt) : 'NULL'})`,
+      /** সংবেদনশীল কলাম-গার্ড: পুল করা রেকর্ডে '[hidden]'/খালি হ্যাশ/টোকেন ফেরত push হলে
+       * সার্ভারের আসল মান রক্ষিত থাকে (ওভাররাইট হয় না) */
+      colGuards: {
+        passwordHash: true,
+        pinHash: true,
+        userToken: true,
+      },
     });
 
     // ---------- auditLogs (ফেজ ১ — append-only, কখনো ওভাররাইট নয়) ----------
@@ -235,9 +259,11 @@ export async function POST(req: Request): Promise<Response> {
           updatedAt: stamp(u.updatedAt),
           deleted: u.deletedAt !== null,
           lastLoginAt: stamp(u.lastLoginAt),
-          // সুরক্ষা: অন্য ইউজারের API টোকেন কখনো অন্য ডিভাইসে যায় না —
-          // (অফলাইন লগইনের জন্য passwordHash/pinHash থাকে — bcrypt one-way)
-          userToken: ctx.user && ctx.user.id === u.id ? u.userToken : '',
+          // সুরক্ষা: অন্য ইউজারের API টোকেন ও পাসওয়ার্ড/পিন হ্যাশ কখনো অন্য ডিভাইসে যায় না —
+          // (নিজের হ্যাশ থাকে অফলাইন লগইন/আনলকের জন্য; পুশ-ব্যাক হলে colGuards '[hidden]' রক্ষা করে)
+          userToken: ctx.user && ctx.user.id === u.id ? u.userToken : '[hidden]',
+          passwordHash: ctx.user && ctx.user.id === u.id ? u.passwordHash : '[hidden]',
+          pinHash: ctx.user && ctx.user.id === u.id ? u.pinHash : '[hidden]',
         })),
       },
     });

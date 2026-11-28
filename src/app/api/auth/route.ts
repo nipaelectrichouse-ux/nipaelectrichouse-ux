@@ -50,8 +50,12 @@ export async function POST(req: Request): Promise<Response> {
       return json(req, { ok: true, usersExist: total > 0, schemaOk: true, time: Date.now() });
     }
 
-    // ---------- setup: প্রথম ইউজার (মালিক) — একবারই ----------
+    // ---------- setup: প্রথম ইউজার (মালিক) — একবারই; রেট-লিমিটসহ ----------
     if (body.action === 'setup') {
+      const ip = (req.headers.get('x-forwarded-for') || 'local').split(',')[0].trim();
+      if (rateLimited(`setup:${ip}`, 5)) {
+        return json(req, { ok: false, error: 'অনেক বেশি চেষ্টা — এক মিনিট পরে আবার / Too many attempts' }, { status: 429 });
+      }
       const total = await prisma.user.count({ where: { deletedAt: null } });
       if (total > 0) {
         return json(req, { ok: false, error: 'সেটআপ আগেই সম্পন্ন — লগইন করুন / Setup already completed' }, { status: 409 });
@@ -71,15 +75,21 @@ export async function POST(req: Request): Promise<Response> {
 
       const id = 'u_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
       const userToken = 'tk_' + cryptoRandom();
-      const u = await prisma.user.create({
-        data: {
-          id, name: name.slice(0, 120), phone: phone.slice(0, 30), username,
-          passwordHash: await bcrypt.hash(password, 10),
-          pinHash: pin ? await bcrypt.hash(pin, 8) : '',
-          role: 'super_admin', userToken, isActive: true,
-          lastLoginAt: new Date(),
-        },
-      });
+      let u;
+      try {
+        u = await prisma.user.create({
+          data: {
+            id, name: name.slice(0, 120), phone: phone.slice(0, 30), username,
+            passwordHash: await bcrypt.hash(password, 10),
+            pinHash: pin ? await bcrypt.hash(pin, 8) : '',
+            role: 'super_admin', userToken, isActive: true,
+            lastLoginAt: new Date(),
+          },
+        });
+      } catch {
+        // খুব কম সম্ভাবনার দুই-সমল সেটআপ রেস — একটাই জিতবে
+        return json(req, { ok: false, error: 'সেটআপ একবারই হয় — লগইন করুন / Setup already completed' }, { status: 409 });
+      }
       await logAudit({ userId: u.id, userName: u.name, action: 'setup', entity: 'User', entityId: u.id, after: { username: u.username, role: u.role } });
       return json(req, { ok: true, user: publicUser(u) });
     }

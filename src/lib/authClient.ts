@@ -221,9 +221,15 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       const users = await db.users.filter(u => !u.deleted && u.isActive).toArray();
       const u = users.find(x => x.username.toLowerCase() === key || x.phone === key);
       if (!u) return { ok: false, error: 'ইউজার পাওয়া যায়নি (অফলাইন)' };
+      // অন্য ডিভাইসের ইউজারের হ্যাশ সার্ভার '[hidden]' করে পাঠায় — এই ডিভাইসে অফলাইন লগইন সম্ভব নয়
+      if (u.passwordHash === '[hidden]' || !u.passwordHash) {
+        return { ok: false, error: 'এই ইউজার এই ডিভাইসে অনলাইনে একবার লগইন করেনি — ইন্টারনেট লাগবে' };
+      }
       const ok = await bcrypt.compare(password, u.passwordHash);
       if (!ok) return { ok: false, error: 'পাসওয়ার্ড ভুল (অফলাইন যাচাই)' };
-      if (!u.userToken) return { ok: false, error: 'এই ডিভাইসে এই ইউজারের টোকেন নেই — অনলাইনে একবার লগইন করুন' };
+      if (!u.userToken || u.userToken === '[hidden]') {
+        return { ok: false, error: 'এই ডিভাইসে এই ইউজারের টোকেন নেই — অনলাইনে একবার লগইন করুন' };
+      }
       const s: SessionUser = {
         userId: u.id, userToken: u.userToken, name: u.name,
         username: u.username, role: u.role, pinHash: u.pinHash || '',
@@ -302,7 +308,10 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
   },
 }));
 
-/** লগইনের পর ইউজার-রেকর্ড Dexie-তে আনা নিশ্চিত (পরের অফলাইন লগইনের জন্য) */
+/** লগইনের পর ইউজার-রেকর্ড Dexie-তে আনা নিশ্চিত (পরের অফলাইন লগইনের জন্য)
+ *  নোট: synced:1 দিয়ে রাখা হয় — নইলে রেকর্ড চিরকাল "pending push" হয়ে
+ *  প্রতি সিঙ্কে রি-পুশ হত (স্টাফে 403-স্টাক + মালিক ডিভাইস থেকে অন্যদের
+ *  টোকেন ওভাররাইটের বাগ)। */
 async function syncUserIntoDexie(userId: string): Promise<void> {
   try {
     const res = await fetch(apiUrl('/api/sync'), {
@@ -310,16 +319,18 @@ async function syncUserIntoDexie(userId: string): Promise<void> {
       headers: { 'Content-Type': 'application/json', ...authHeaders(true) },
       body: JSON.stringify({ deviceId: await getDeviceId(), since: 0 }),
     });
-    const j = (await res.json()) as { ok?: boolean; data?: { users?: unknown[] } };
+    const j = (await res.json()) as { ok?: boolean; data?: { users?: UserRec[] } };
     if (j.ok && j.data?.users) {
-      const users = j.data.users as UserRec[];
+      const users = j.data.users.filter(u => !u.deleted);
+      // synced:1 + ডেল্টেড-নরমালাইজ — চিরকাল-ডার্টি বাগ এড়াতে
+      await db.users.bulkPut(users.map(u => ({
+        ...u,
+        synced: 1 as const,
+        deleted: 0 as const,
+      })));
       const me = users.find(u => u.id === userId);
-      if (me) {
-        // যারা অন্য — তাদের userToken সার্ভার খালি পাঠায়; লোকালে রাখা নিরাপদ (নিজের ডিভাইসে যাচাই হয় না)
-        await db.users.bulkPut(users.map(u => ({ ...u, userToken: u.id === userId ? u.userToken : (u.userToken || '') })));
-        const s = loadSession();
-        if (s && me.userToken) { s.userToken = me.userToken; saveSession(s); }
-      }
+      const s = loadSession();
+      if (s && me?.userToken && me.userToken !== '[hidden]') { s.userToken = me.userToken; saveSession(s); }
     }
   } catch { /* অফলাইন — পরের সিঙ্কে আসবে */ }
 }

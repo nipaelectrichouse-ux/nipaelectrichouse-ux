@@ -12,6 +12,14 @@ describe('রোল ম্যাট্রিক্স', () => {
     }
   });
 
+  test('manager ও তার উপরের রোল নতুন আইটেম/ক্যাটাগরি তৈরি করতে পারে (masterdata.create)', () => {
+    expect(can('manager', 'masterdata.create')).toBe(true);
+    expect(can('admin', 'masterdata.create')).toBe(true);
+    expect(can('super_admin', 'masterdata.create')).toBe(true);
+    expect(can('staff_sales', 'masterdata.create')).toBe(false);
+    expect(can('staff_warehouse', 'masterdata.create')).toBe(false);
+  });
+
   test('super_admin সব সংবেদনশীল ক্ষমতা রাখে', () => {
     expect(can('super_admin', 'users.manage')).toBe(true);
     expect(can('super_admin', 'settings.manage')).toBe(true);

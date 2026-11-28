@@ -17,7 +17,7 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   try {
-    const ctx = await guard(req, { allowBootstrap: true });
+    const ctx = await guard(req, { allowBootstrap: true, requireUser: true });
 
     const form = await req.formData();
     const image = form.get('image');

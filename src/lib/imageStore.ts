@@ -7,6 +7,8 @@
 import { db } from './dexie/db';
 import { syncNow, useSyncStore } from './dexie/sync';
 import { genId } from '@/lib/format';
+import { apiUrl } from '@/lib/api';
+import { authHeaders } from '@/lib/authClient';
 
 const MAX_DIM = 900; // px
 const QUALITY = 0.82; // JPEG quality
@@ -50,7 +52,7 @@ export async function attachItemImage(file: File, itemId: string): Promise<strin
       const fd = new FormData();
       fd.append('image', blob, `item_${imageId}.jpg`);
       fd.append('itemId', itemId);
-      const res = await fetch('/api/upload', { method: 'POST', body: fd });
+      const res = await fetch(apiUrl('/api/upload'), { method: 'POST', body: fd, headers: authHeaders() });
       if (res.ok) {
         const json = (await res.json()) as { ok?: boolean; url?: string };
         if (json.ok && json.url) return json.url; // হোস্টেড URL — সরাসরি বসে গেল

@@ -62,6 +62,7 @@ const STAFF_WAREHOUSE: Permission[] = [
 
 const MANAGER: Permission[] = [
   ...STAFF_SALES, ...STAFF_WAREHOUSE,
+  'masterdata.create',
   'sales.view.all', 'reports.view', 'attendance.view',
   'purchase.approve', 'purchase.manage', 'returns.approve', 'stock.adjust.approve',
   'backup.manage',

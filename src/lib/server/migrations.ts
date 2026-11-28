@@ -123,7 +123,7 @@ export function ensureSchema(force = false): Promise<number> {
         await prisma.$executeRawUnsafe(stmt);
       }
       await prisma.$executeRawUnsafe(
-        `INSERT INTO \`_SchemaVersion\` (\`version\`, \`appliedAt\`) VALUES (${m.version}, ${sqlNow()})`
+        `INSERT IGNORE INTO \`_SchemaVersion\` (\`version\`, \`appliedAt\`) VALUES (${m.version}, ${sqlNow()})`
       );
     }
     return LATEST_SCHEMA_VERSION;
