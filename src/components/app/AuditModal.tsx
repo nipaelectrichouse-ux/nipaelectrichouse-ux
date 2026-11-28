@@ -9,7 +9,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Modal from './Modal';
 import { useUIStore } from '@/lib/uiStore';
 import { useAuthStore, authHeaders } from '@/lib/authClient';
-import { can, ROLE_LABELS, type Role } from '@/lib/permissions';
+import { can } from '@/lib/permissions';
 import { apiUrl } from '@/lib/api';
 import { fmtDateSafe } from '@/lib/format';
 

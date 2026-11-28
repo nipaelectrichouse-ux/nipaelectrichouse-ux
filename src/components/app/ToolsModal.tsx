@@ -13,7 +13,6 @@ import { getApiBaseOverride, setApiBaseOverride } from '@/lib/localStore';
 import { getApiBase } from '@/lib/api';
 import { audit } from '@/lib/authClient';
 
-const DEFAULT_COLORS = ['#0f766e', '#0284c7', '#7c3aed', '#db2777', '#ea580c', '#16a34a', '#4f46e5', '#b45309', '#0d9488', '#dc2626'];
 
 export default function ToolsModal() {
   const { openModal, setOpenModal, showToast } = useUIStore();

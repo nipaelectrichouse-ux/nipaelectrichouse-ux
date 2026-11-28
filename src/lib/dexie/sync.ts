@@ -18,7 +18,7 @@ import { db } from './db';
 import { getDeviceId } from './bootstrap';
 import { apiUrl } from '@/lib/api';
 import { authHeaders } from '@/lib/authClient';
-import type { CategoryRec, ItemRec, CustomerRec, DueRec, ReturnRec, UserRec, AuditRec, SyncResponse } from '@/lib/types';
+import type { SyncResponse } from '@/lib/types';
 
 export type SyncState = 'offline' | 'idle' | 'syncing' | 'synced' | 'error';
 

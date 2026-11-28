@@ -10,7 +10,7 @@
 // ৩. ডেল্টা পুল (`since`) — users সহ; auditLogs কখনো pull হয় না (ফোনে অপ্রয়োজনীয়)
 // ============================================================
 import { db as prisma } from '@/lib/db';
-import { AuthError, guard, json, preflight, logAudit, rateLimited } from '@/lib/server/auth';
+import { AuthError, guard, json, preflight } from '@/lib/server/auth';
 import { can } from '@/lib/permissions';
 
 export const dynamic = 'force-dynamic';

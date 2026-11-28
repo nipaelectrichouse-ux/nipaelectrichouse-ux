@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { db, dirty } from '@/lib/dexie/db';
 import { computeRates, unitOptions, cardRateLines } from '@/lib/rateMath';
-import { getFullPath, catName, type CatMap } from '@/lib/categoryUtils';
+import { getFullPath, type CatMap } from '@/lib/categoryUtils';
 import { useUIStore } from '@/lib/uiStore';
 import { useActionsStore } from '@/lib/actionsStore';
 import { audit, useCan } from '@/lib/authClient';
