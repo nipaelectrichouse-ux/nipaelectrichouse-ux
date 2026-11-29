@@ -119,6 +119,8 @@ export default function LoginScreen() {
     const hint = auth.phase === 'offline-first-login'
       ? 'সার্ভারে পৌঁছানো যাচ্ছে না — সেভ-করা ইউজারে অফলাইন লগইন'
       : 'ইউজারনেম ও পাসওয়ার্ড দিয়ে প্রবেশ করুন';
+    // নেটওয়ার্ক ফিরলে সার্ভার-স্টেট আবার চেক করার বাটন (ফ্ল্যাকি নেটওয়ার্কের জন্য)
+    const showRecheck = !!auth.bootError || auth.phase === 'offline-first-login';
     body = (
       <form className="login-box" onSubmit={submitLogin}>
         <div className="shop-ico">⚡</div>
@@ -137,6 +139,11 @@ export default function LoginScreen() {
           placeholder="পাসওয়ার্ড" autoComplete="current-password" aria-label="পাসওয়ার্ড"
         />
         <button type="submit" className="login-btn" disabled={busy}>{busy ? 'চেক হচ্ছে...' : 'প্রবেশ করুন / Login'}</button>
+        {showRecheck && (
+          <button type="button" className="login-btn" style={{ background: '#64748b' }} disabled={auth.booting} onClick={() => { void auth.recheck(); }}>
+            {auth.booting ? 'চেক হচ্ছে...' : '🔄 ইন্টারনেট চালু হলে আবার চেষ্টা করুন'}
+          </button>
+        )}
         <div className="login-hint">{hint}</div>
         <SyncRow state={sync.state} online={sync.online} pending={sync.pendingCount} />
       </form>

@@ -23,7 +23,7 @@ import { create } from 'zustand';
 import { db } from './db';
 import { getDeviceId } from './bootstrap';
 import { apiUrl } from '@/lib/api';
-import { authHeaders } from '@/lib/authClient';
+import { authHeaders, useAuthStore } from '@/lib/authClient';
 import { recomputeLevelsFor } from '@/lib/stock';
 import { transferSyncAllowed } from '@/lib/transferStates';
 import type { SyncResponse } from '@/lib/types';
@@ -152,6 +152,13 @@ export function startSyncEngine(): () => void {
 // ---------- মূল সিঙ্ক ফাংশন ----------
 export async function syncNow(reason: string = 'manual'): Promise<void> {
   if (busy) return;
+  // লগইন-স্ক্রিনে (সেশন নেই) সিঙ্ক-চেষ্টা বন্ধ — নাইলে সার্ভার-এ ৪০১ আসে আর
+  // লগইন-স্ক্রিনেই ভুয়া "Sync Error" ব্যাজ দেখায় (নেটওয়ার্ক ঠিক থাকলেও)।
+  // লগইন সফল হলে ইঞ্জিন নিজেই পরের সাইকেলে সব পুশ-পুল করে।
+  if (!useAuthStore.getState().user) {
+    useSyncStore.getState().set({ state: isOnline() ? 'idle' : 'offline' });
+    return;
+  }
   if (!isOnline()) {
     useSyncStore.getState().set({ state: 'offline' });
     return;

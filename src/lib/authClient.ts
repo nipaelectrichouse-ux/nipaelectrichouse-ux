@@ -127,8 +127,10 @@ interface AuthStore {
   booting: boolean;
   serverUsersExist: boolean | null; // null = অজানা (অফলাইন)
   bootError: string | null;
-  set: (p: Partial<Omit<AuthStore, 'set' | 'init' | 'login' | 'setupAccount' | 'unlockPin' | 'logout' | 'lock'>>) => void;
+  set: (p: Partial<Omit<AuthStore, 'set' | 'init' | 'recheck' | 'login' | 'setupAccount' | 'unlockPin' | 'logout' | 'lock'>>) => void;
   init: () => Promise<void>;
+  /** অফলাইন bootError-তে ইউজার যেন নিজেই সার্ভার-স্টেট আবার চেক করতে পারে (ফ্ল্যাকি নেটওয়ার্ক) */
+  recheck: () => Promise<void>;
   login: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   setupAccount: (name: string, username: string, password: string, phone: string, pin: string) => Promise<{ ok: boolean; error?: string }>;
   unlockPin: (pin: string) => Promise<{ ok: boolean; error?: string }>;
@@ -186,6 +188,12 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       if (localCount > 0) set({ phase: 'offline-first-login', booting: false });
       else set({ phase: 'login', bootError: 'ইন্টারনেট নেই — প্রথমবার লগইনে ইন্টারনেট লাগবে', booting: false });
     }
+  },
+
+  // ---------- সার্ভার-স্টেট আবার চেক (নেটওয়ার্ক ফিরলে ইউজার ট্যাপ করবে) ----------
+  recheck: async () => {
+    set({ booting: true, phase: 'boot', bootError: null });
+    await get().init();
   },
 
   // ---------- লগইন (অনলাইন প্রথম; না হলে অফলাইন যাচাই) ----------
@@ -262,6 +270,12 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         ok?: boolean; error?: string;
         user?: { id: string; name: string; username: string; role: Role; userToken: string; pinHash: string; phone: string; shopId?: string | null; warehouseId?: string | null };
       };
+      // ৪০৯ = অ্যাকাউন্ট আগেই তৈরি (সেটআপ-রেসপন্স নেটওয়ার্কে হারিয়ে গিয়েছিল) —
+      // লগইন স্ক্রিনে নিয়ে যাই + স্পষ্ট নির্দেশ দিই, যাতে ইউজার সেটআপ-স্ক্রিনে আটকে না থাকে
+      if (res.status === 409) {
+        set({ phase: 'login', serverUsersExist: true, booting: false });
+        return { ok: false, error: 'অ্যাকাউন্ট আগেই তৈরি হয়ে গেছে! এখন ইউজারনেম ও পাসওয়ার্ড দিয়ে লগইন করুন' };
+      }
       if (!res.ok || !j.ok || !j.user) return { ok: false, error: j.error || 'সেটআপ ব্যর্থ' };
 
       const u = j.user;

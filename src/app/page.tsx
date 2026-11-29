@@ -20,7 +20,7 @@ import ItemFormModal from '@/components/app/ItemFormModal';
 import PhotoModal from '@/components/app/PhotoModal';
 import OrderListModal from '@/components/app/OrderListModal';
 import { ensureSeeded } from '@/lib/dexie/bootstrap';
-import { startSyncEngine } from '@/lib/dexie/sync';
+import { startSyncEngine, syncNow } from '@/lib/dexie/sync';
 import { useUIStore } from '@/lib/uiStore';
 import { useActionsStore } from '@/lib/actionsStore';
 import { useItems, useCategories, useCustomers, useDues, useReturns, useShops, useWarehouses } from '@/hooks/useAppData';
@@ -78,6 +78,11 @@ export default function Page() {
       activeCategoryId, searchQuery, shortageOnly, showWholesale: !privacy,
     });
   }, [mounted, privacy, memoOpen, exchangePickMode, activeCategoryId, searchQuery, shortageOnly]);
+
+  // লগইন-পরবর্তী সিঙ্ক সাথে সাথে চালু (নাইলে ৩০ সেকেন্ড অপেক্ষা)
+  useEffect(() => {
+    if (auth.phase === 'ready' && mounted) void syncNow('post-login');
+  }, [auth.phase, mounted]);
 
   const map = useMemo(() => buildCatMap(categories), [categories]);
 
