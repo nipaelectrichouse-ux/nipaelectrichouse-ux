@@ -210,7 +210,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       }, 12_000);
       const j = (await res.json()) as {
         ok?: boolean; error?: string;
-        user?: { id: string; name: string; username: string; role: Role; userToken: string; pinHash: string; shopId?: string | null; warehouseId?: string | null };
+        user?: { id: string; name: string; username: string; phone?: string; role: Role; userToken: string; pinHash?: string; passwordHash?: string; lastLoginAt?: number | null; shopId?: string | null; warehouseId?: string | null };
       };
       if (res.ok && j.ok && j.user) {
         const s: SessionUser = {
@@ -220,6 +220,10 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         };
         saveSession(s); setLocked(false);
         set({ user: s, phase: 'ready', serverUsersExist: true });
+        // লগইন-রেসপন্সেই পাসওয়ার্ড/পিন-হ্যাশ আছে → সরাসরি Dexie-তে ক্যাশ
+        // (আলাদা /api/sync কলের ওপর নির্ভরতা দূর — খারাপ নেটওয়ার্কেও
+        // অফলাইন লগইনের সুবিধা নিশ্চিতভাবে জমে থাকে)
+        await cacheLoginUser(j.user);
         await syncUserIntoDexie(j.user.id);
         await audit('login', 'User', j.user.id);
         return { ok: true };
@@ -268,7 +272,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       }, 20_000);
       const j = (await res.json()) as {
         ok?: boolean; error?: string;
-        user?: { id: string; name: string; username: string; role: Role; userToken: string; pinHash: string; phone: string; shopId?: string | null; warehouseId?: string | null };
+        user?: { id: string; name: string; username: string; phone?: string; role: Role; userToken: string; pinHash?: string; passwordHash?: string; lastLoginAt?: number | null; shopId?: string | null; warehouseId?: string | null };
       };
       // ৪০৯ = অ্যাকাউন্ট আগেই তৈরি (সেটআপ-রেসপন্স নেটওয়ার্কে হারিয়ে গিয়েছিল) —
       // লগইন স্ক্রিনে নিয়ে যাই + স্পষ্ট নির্দেশ দিই, যাতে ইউজার সেটআপ-স্ক্রিনে আটকে না থাকে
@@ -286,6 +290,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       };
       saveSession(s); setLocked(false);
       set({ user: s, phase: 'ready', serverUsersExist: true });
+      await cacheLoginUser(u);
       await syncUserIntoDexie(u.id);
       await audit('setup', 'User', u.id);
       return { ok: true };
@@ -329,6 +334,38 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
     set({ phase: 'pin' });
   },
 }));
+
+/** লগইন/সেটআপ-রেসপন্স থেকে সরাসরি ইউজার-রেকর্ড Dexie-তে লেখা
+ *  (অফলাইন লগইনের ভিত্তি — রেসপন্সেই passwordHash/pinHash/userToken থাকে,
+ *  আর আলাদা /api/sync কল ব্যর্থ হলেও এ ক্যাশ নিশ্চিত)।
+ *  নিয়ম (syncUserIntoDexie-র মতো LWW): লোকালে ডার্টি (synced:0) রেকর্ড
+ *  থাকলে ওভাররাইট নয়; synced:1 দিয়ে রাখা হয় — pending-push বাগ এড়াতে। */
+async function cacheLoginUser(u: {
+  id: string; name: string; username: string; phone?: string; role: Role;
+  userToken: string; passwordHash?: string; pinHash?: string;
+  shopId?: string | null; warehouseId?: string | null; lastLoginAt?: number | null;
+}): Promise<void> {
+  try {
+    const local = await db.users.get(u.id);
+    if (local && local.synced === 0) return; // লোকাল পরিবর্তন এখনো push হয়নি — রেখে দাও
+    await db.users.put({
+      id: u.id,
+      name: u.name,
+      username: u.username,
+      phone: u.phone || local?.phone || '',
+      passwordHash: u.passwordHash || local?.passwordHash || '',
+      pinHash: u.pinHash || local?.pinHash || '',
+      role: u.role,
+      userToken: u.userToken,
+      shopId: u.shopId ?? null,
+      warehouseId: u.warehouseId ?? null,
+      isActive: true,
+      lastLoginAt: u.lastLoginAt ?? Date.now(),
+      createdAt: local?.createdAt || new Date().toISOString(),
+      synced: 1, updatedAt: Date.now(), deleted: 0,
+    });
+  } catch { /* ক্যাশ-ফেল লগইন ফ্লো ভাঙবে না */ }
+}
 
 /** লগইনের পর ইউজার-রেকর্ড Dexie-তে আনা নিশ্চিত (পরের অফলাইন লগইনের জন্য)
  *  নিয়ম (mergeServer-এর মতো LWW): লোকালে ডার্টি (synced:0) রেকর্ড থাকলে

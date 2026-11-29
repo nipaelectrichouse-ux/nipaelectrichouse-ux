@@ -32,7 +32,13 @@ export function corsHeaders(req: Request): Record<string, string> {
     return {
       'Access-Control-Allow-Origin': origin,
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, X-Device-Id, X-Device-Token, X-User-Id, X-User-Token, X-Admin-Secret',
+      // ⚠️ ক্লায়েন্ট যে-সব কাস্টম হেডার পাঠায় সবই এখানে থাকতে হবে —
+      // APK (origin https://localhost) থেকে প্রতিটি কল cross-origin, তাই
+      // preflight হয়; এখানে না-থাকা হেডার (যেমন X-Device-Name) গোটা
+      // রিকোয়েস্টই WebView-এ "Failed to fetch" করে ফেলেছিল।
+      'Access-Control-Allow-Headers': 'Content-Type, X-Device-Id, X-Device-Token, X-Device-Name, X-Device-Platform, X-App-Version, X-User-Id, X-User-Token, X-Admin-Secret',
+      // preflight ক্যাশ — ফ্ল্যাকি নেটওয়ার্কে OPTIONS-সংখ্যা কমে
+      'Access-Control-Max-Age': '600',
       'Vary': 'Origin',
     };
   }
