@@ -9,8 +9,9 @@
 // ============================================================
 import { useState } from 'react';
 import { useSyncStore } from '@/lib/dexie/sync';
-import { apiUrl } from '@/lib/api';
-import { useAuthStore } from '@/lib/authClient';
+import { apiUrl, getApiBase, fetchTimeout } from '@/lib/api';
+import { getApiBaseOverride, setApiBaseOverride } from '@/lib/localStore';
+import { useAuthStore, authHeaders } from '@/lib/authClient';
 
 export default function LoginScreen() {
   const auth = useAuthStore();
@@ -93,6 +94,7 @@ export default function LoginScreen() {
         <input className="login-input" type="password" placeholder="দ্রুত আনলক পিন (ঐচ্ছিক, ৪-৬ সংখ্যা)" value={pin} onChange={(e) => { setPin(e.target.value.replace(/\D/g, '').slice(0, 6)); clearErr(); }} aria-label="পিন" inputMode="numeric" />
         <button type="submit" className="login-btn" disabled={busy}>{busy ? 'তৈরি হচ্ছে...' : 'অ্যাকাউন্ট তৈরি করুন'}</button>
         <div className="login-hint">এই অ্যাকাউন্টটিই দোকানের মালিক (সুপার অ্যাডমিন) হবে — নিরাপদ রাখুন।</div>
+        <ServerPanel />
         <SyncRow state={sync.state} online={sync.online} pending={sync.pendingCount} />
       </form>
     );
@@ -145,6 +147,7 @@ export default function LoginScreen() {
           </button>
         )}
         <div className="login-hint">{hint}</div>
+        <ServerPanel />
         <SyncRow state={sync.state} online={sync.online} pending={sync.pendingCount} />
       </form>
     );
@@ -176,5 +179,124 @@ export function StatusPill({ state, online, pending, lastError, onClick }: {
       <span className="dot" />
       {label}
     </button>
+  );
+}
+
+// ============================================================
+// 🌐 সার্ভার-প্যানেল (লগইন-স্ক্রিন ডায়াগনস্টিক)
+// লগইন না-হলে Tools-মোডালে পৌঁছানো যায় না — তাই সার্ভার-ঠিকানা
+// দেখা/টেস্ট/বদলানোর সুবিধা এখানেই:
+//   • বর্তমান API-ঠিকানা (বিল্ট-ইন বা ম্যানুয়াল ওভাররাইড)
+//   • টেস্ট-বাটন → সঠিক কারণ দেখায় (লেটেন্সি/HTTP-এরর/নেটওয়ার্ক-এরর)
+//   • ঠিকানা বদলাও/রিসেট → পুরনো APK-তে সার্ভার-URL না-থাকলে বা
+//     ভুল URL সেভ-থাকলে লগইন-স্ক্রিন থেকেই ঠিক করা যায়
+// ============================================================
+function ServerPanel() {
+  const [open, setOpen] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [result, setResult] = useState('');
+  const [note, setNote] = useState('');
+  const [url, setUrl] = useState('');
+
+  const override = getApiBaseOverride();
+  const base = getApiBase();
+
+  async function testServer() {
+    setTesting(true); setResult(''); setNote('');
+    const t0 = Date.now();
+    try {
+      const res = await fetchTimeout(apiUrl('/api/auth'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders(false) },
+        body: JSON.stringify({ action: 'status' }),
+      }, 8_000);
+      const ms = Date.now() - t0;
+      try {
+        const j = (await res.json()) as { ok?: boolean; usersExist?: boolean; error?: string };
+        if (res.ok && j.ok) {
+          setResult(`✓ সার্ভার ঠিক আছে (${ms}ms) — অ্যাকাউন্ট তৈরি হয়েছে: ${j.usersExist ? 'হ্যাঁ' : 'না (প্রথমবার সেটআপ দরকার)'}`);
+        } else {
+          setResult(`✗ সার্ভার উত্তর ${res.status} (${ms}ms): ${j.error || 'অজানা এরর'}`);
+        }
+      } catch {
+        setResult(`✗ সার্ভার উত্তর ${res.status} (${ms}ms) — রেসপন্স পড়া যায়নি`);
+      }
+    } catch (e) {
+      setResult(`✗ সার্ভারে পৌঁছানো যায়নি: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  function saveUrl() {
+    const v = (url || '').trim();
+    if (v && !/^https?:\/\//i.test(v)) {
+      setNote('শুধু ওয়েব ঠিকানা দিন — যেমন: https://nipaelectrichouse-ux.vercel.app');
+      return;
+    }
+    setApiBaseOverride(v || null);
+    setTimeout(() => location.reload(), 600);
+  }
+
+  function resetUrl() {
+    setApiBaseOverride(null);
+    setTimeout(() => location.reload(), 600);
+  }
+
+  const boxStyle: React.CSSProperties = {
+    background: '#0f172a', border: '1px solid #334155', borderRadius: 10,
+    padding: 10, marginTop: 6,
+  };
+  const okBox: React.CSSProperties = {
+    background: '#052e16', border: '1px solid #34d399', color: '#34d399',
+    borderRadius: 8, padding: '6px 9px', fontSize: 11.5, fontWeight: 600, marginTop: 8, wordBreak: 'break-word',
+  };
+  const badBox: React.CSSProperties = {
+    ...okBox, background: '#450a0a', borderColor: '#f87171', color: '#f87171',
+  };
+  const miniBtn: React.CSSProperties = {
+    background: '#334155', border: 'none', color: '#fff', borderRadius: 8,
+    padding: '9px 12px', fontSize: 12.5, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap',
+  };
+  const urlInput: React.CSSProperties = {
+    flex: 1, minWidth: 0, background: '#0f172a', color: '#fff', border: '1px solid #334155',
+    borderRadius: 8, padding: '9px 10px', fontSize: 12.5, outline: 'none', textOverflow: 'ellipsis',
+  };
+
+  return (
+    <div style={{ marginTop: 14 }}>
+      <button type="button" aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        style={{
+          width: '100%', background: '#0f172a', border: '1px solid #334155', color: '#94a3b8',
+          borderRadius: 10, padding: '9px 10px', fontSize: 12.5, fontWeight: 800, cursor: 'pointer',
+        }}>
+        🌐 সার্ভার / Server {open ? '▴' : '▾'}
+      </button>
+      {open && (
+        <div style={boxStyle}>
+          <div style={{ fontSize: 11, color: '#94a3b8', wordBreak: 'break-all', lineHeight: 1.5 }}>
+            ঠিকানা: <code style={{ color: '#34d399' }}>{base || '(same-origin — ওয়েব)'}</code>
+            {override && <span style={{ color: '#f59e0b' }}> (ম্যানুয়াল-সেট)</span>}
+          </div>
+          <button type="button" onClick={() => void testServer()} disabled={testing}
+            style={{ ...miniBtn, width: '100%', marginTop: 8, background: '#0f766e' }}>
+            {testing ? 'টেস্ট হচ্ছে…' : '🔌 সার্ভার টেস্ট করুন'}
+          </button>
+          {result && <div style={result.startsWith('✓') ? okBox : badBox}>{result}</div>}
+          <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+            <input type="url" style={urlInput} value={url} inputMode="url" autoComplete="off"
+              onChange={(e) => { setUrl(e.target.value); setNote(''); }}
+              placeholder="https://nipaelectrichouse-ux.vercel.app" aria-label="সার্ভার ঠিকানা" />
+            <button type="button" style={miniBtn} onClick={saveUrl}>💾 সেট</button>
+            {override && <button type="button" style={miniBtn} onClick={resetUrl}>↺</button>}
+          </div>
+          {note && <div style={badBox}>{note}</div>}
+          <div style={{ fontSize: 10.5, color: '#64748b', marginTop: 6, lineHeight: 1.5 }}>
+            লগইন না-হলে এখানে সার্ভার-ঠিকানা ঠিক করে দিন। অ্যাপ-এ নেটওয়ার্ক থাকলেও সার্ভার পৌঁছানো যেতে পারে না — টেস্ট-বাটনে কারণ দেখুন।
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

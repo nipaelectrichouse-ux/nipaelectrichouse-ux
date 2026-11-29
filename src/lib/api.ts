@@ -34,3 +34,32 @@ export function getApiBase(): string {
 export function apiUrl(path: string): string {
   return `${getApiBase()}${path}`;
 }
+
+// ---------- টাইমআউটসহ fetch (ফ্ল্যাকি নেটওয়ার্ক-হার্ডেনিং) ----------
+/** অ্যাবর্ট-সিগন্যাল-সাপোর্ট না-থাকা পুরনো WebView-তেও নিরাপদ:
+ *  signal পাঠানোর আগে অস্তিত্ব যাচাই করি; না থাকলে টাইমার দিয়ে রেস করি। */
+export async function fetchTimeout(
+  url: string, init: RequestInit = {}, ms = 10_000
+): Promise<Response> {
+  let ctrl: AbortController | null = null;
+  try {
+    ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  } catch { ctrl = null; }
+
+  if (ctrl) {
+    const timer = setTimeout(() => { try { ctrl!.abort(); } catch { /* ignore */ } }, ms);
+    try {
+      return await fetch(url, { ...init, signal: ctrl.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // AbortController নেই (খুব পুরনো WebView) — টাইমার-রেস ফলব্যাক
+  return await Promise.race([
+    fetch(url, init),
+    new Promise<Response>((_, reject) =>
+      setTimeout(() => reject(new Error(`নেটওয়ার্ক টাইমআউট (${ms / 1000}s) — সার্ভার পৌঁছায়নি`)), ms)
+    ),
+  ]) as Response;
+}

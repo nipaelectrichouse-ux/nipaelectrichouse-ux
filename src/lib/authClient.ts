@@ -12,7 +12,7 @@ import { create } from 'zustand';
 import bcrypt from 'bcryptjs';
 import { db, dirty } from './dexie/db';
 import { getDeviceId } from './dexie/bootstrap';
-import { apiUrl } from './api';
+import { apiUrl, fetchTimeout } from './api';
 import { can } from './permissions';
 import { genId } from './format';
 import type { UserRec } from './types';
@@ -157,11 +157,11 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
 
     let usersExist: boolean | null = null;
     try {
-      const res = await fetch(apiUrl('/api/auth'), {
+      const res = await fetchTimeout(apiUrl('/api/auth'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders(false) },
         body: JSON.stringify({ action: 'status' }),
-      });
+      }, 8_000);
       if (res.ok) {
         const j = (await res.json()) as { ok?: boolean; usersExist?: boolean };
         if (j.ok) usersExist = !!j.usersExist;
@@ -186,7 +186,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       // সার্ভার অজানা/অফলাইন — লোকাল ইউজার থাকলে অফলাইন লগইন
       const localCount = await db.users.filter(u => !u.deleted).count();
       if (localCount > 0) set({ phase: 'offline-first-login', booting: false });
-      else set({ phase: 'login', bootError: 'ইন্টারনেট নেই — প্রথমবার লগইনে ইন্টারনেট লাগবে', booting: false });
+      else set({ phase: 'login', bootError: 'সার্ভারে পৌঁছানো যায়নি — ইন্টারনেট দেখুন, নিচের 🌐 সার্ভার-প্যানেলে টেস্ট করুন', booting: false });
     }
   },
 
@@ -203,11 +203,11 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
 
     // ১) অনলাইন চেষ্টা
     try {
-      const res = await fetch(apiUrl('/api/auth'), {
+      const res = await fetchTimeout(apiUrl('/api/auth'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders(false) },
         body: JSON.stringify({ action: 'login', username: key, password }),
-      });
+      }, 12_000);
       const j = (await res.json()) as {
         ok?: boolean; error?: string;
         user?: { id: string; name: string; username: string; role: Role; userToken: string; pinHash: string; shopId?: string | null; warehouseId?: string | null };
@@ -234,7 +234,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
     try {
       const users = await db.users.filter(u => !u.deleted && u.isActive).toArray();
       const u = users.find(x => x.username.toLowerCase() === key || x.phone === key);
-      if (!u) return { ok: false, error: 'ইউজার পাওয়া যায়নি (অফলাইন)' };
+      if (!u) return { ok: false, error: 'ইউজার পাওয়া যায়নি — সার্ভারে পৌঁছানো যায়নি (নিচে 🌐 সার্ভার-টেস্ট করুন)' };
       // অন্য ডিভাইসের ইউজারের হ্যাশ সার্ভার '[hidden]' করে পাঠায় — এই ডিভাইসে অফলাইন লগইন সম্ভব নয়
       if (u.passwordHash === '[hidden]' || !u.passwordHash) {
         return { ok: false, error: 'এই ইউজার এই ডিভাইসে অনলাইনে একবার লগইন করেনি — ইন্টারনেট লাগবে' };
@@ -261,11 +261,11 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
   // ---------- প্রথমবার সেটআপ (মালিক-অ্যাকাউন্ট) ----------
   setupAccount: async (name, username, password, phone, pin) => {
     try {
-      const res = await fetch(apiUrl('/api/auth'), {
+      const res = await fetchTimeout(apiUrl('/api/auth'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders(false) },
         body: JSON.stringify({ action: 'setup', name, username, password, phone, pin }),
-      });
+      }, 20_000);
       const j = (await res.json()) as {
         ok?: boolean; error?: string;
         user?: { id: string; name: string; username: string; role: Role; userToken: string; pinHash: string; phone: string; shopId?: string | null; warehouseId?: string | null };
@@ -290,7 +290,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       await audit('setup', 'User', u.id);
       return { ok: true };
     } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : 'নেটওয়ার্ক ত্রুটি — ইন্টারনেট লাগবে সেটআপে' };
+      return { ok: false, error: e instanceof Error ? e.message : 'নেটওয়ার্ক ত্রুটি — ইন্টারনেট লাগবে সেটআপে (নিচে 🌐 সার্ভার-টেস্ট করুন)' };
     }
   },
 
@@ -336,11 +336,11 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
  *  synced:1 দিয়ে রাখা হয় — চিরকাল "pending push" বাগ এড়াতে। */
 async function syncUserIntoDexie(userId: string): Promise<void> {
   try {
-    const res = await fetch(apiUrl('/api/sync'), {
+    const res = await fetchTimeout(apiUrl('/api/sync'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...authHeaders(true) },
       body: JSON.stringify({ deviceId: await getDeviceId(), since: 0 }),
-    });
+    }, 15_000);
     const j = (await res.json()) as { ok?: boolean; data?: { users?: UserRec[] } };
     if (j.ok && j.data?.users) {
       const users = j.data.users.filter(u => !u.deleted);
