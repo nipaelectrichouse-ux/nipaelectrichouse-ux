@@ -9,8 +9,11 @@ import { db, dirty } from '@/lib/dexie/db';
 import { attachItemImage, getPendingImageUrl, PENDING_PREFIX } from '@/lib/imageStore';
 import { useUIStore } from '@/lib/uiStore';
 import { genId } from '@/lib/format';
-import { audit } from '@/lib/authClient';
+import { audit, useCan } from '@/lib/authClient';
 import { catName } from '@/lib/categoryUtils';
+import { useStockStore, activeLocationOr } from '@/lib/stockStore';
+import { getQty, setOpeningStock, locationLabel } from '@/lib/stock';
+import { baseUnitLabel } from '@/lib/stockMath';
 import type { ItemRec, CategoryRec, ItemSystem } from '@/lib/types';
 
 type PricingMode = 'ws_to_ret' | 'ret_to_ws';
@@ -25,6 +28,8 @@ interface FormState {
   notes: string; imagePath: string; isShortage: boolean;
   // ফেজ ২
   barcode: string; sku: string; minQty: string;
+  // ফর্ম থেকে সরাসরি স্টক সেট/বদল (সেভ-এ অ্যাডজাস্টমেন্ট-মুভমেন্ট হয়)
+  stockQty: string;
 }
 
 function initialForm(item: ItemRec | null): FormState {
@@ -43,6 +48,7 @@ function initialForm(item: ItemRec | null): FormState {
       isShortage: item.isShortage,
       barcode: item.barcode || '', sku: item.sku || '',
       minQty: item.minQty !== undefined && item.minQty !== null ? String(item.minQty) : '',
+      stockQty: '',
     };
   }
   return {
@@ -52,6 +58,7 @@ function initialForm(item: ItemRec | null): FormState {
     unitCapacity: '', capacityUnit: 'gaj', electricianMargin: '8',
     notes: '', imagePath: '', isShortage: false,
     barcode: '', sku: '', minQty: '',
+    stockQty: '',
   };
 }
 
@@ -75,6 +82,28 @@ function ItemFormInner({ item: editingItem, categories }: { item: ItemRec | null
   const [saving, setSaving] = useState(false);
   const [f, setF] = useState<FormState>(() => initialForm(editingItem));
   const set = (patch: Partial<FormState>) => setF((prev) => ({ ...prev, ...patch }));
+  // ফর্ম থেকে সরাসরি স্টক — লোকেশন-লেবেল + (এডিটে) বর্তমান স্টক
+  const canStockEdit = useCan('stock.adjust.approve');
+  const [locLabel, setLocLabel] = useState('');
+  const [currentStock, setCurrentStock] = useState<number | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const loc = activeLocationOr(useStockStore.getState().active);
+      const [shops, warehouses] = await Promise.all([db.shops.toArray(), db.warehouses.toArray()]);
+      if (!alive) return;
+      setLocLabel(locationLabel(loc, shops.filter(s => !s.deleted), warehouses.filter(w => !w.deleted)));
+      if (editingItem) {
+        const q = await getQty(editingItem.id, loc);
+        if (!alive) return;
+        const rounded = Math.round(q * 100) / 100;
+        setCurrentStock(rounded);
+        setF((prev) => ({ ...prev, stockQty: String(rounded) }));
+      }
+    })().catch(() => { /* স্টক-পাঠ ফেল ফর্ম ফ্লো ভাঙবে না */ });
+    return () => { alive = false; };
+  }, [editingItem?.id]);
 
   /** বারকোড অটো-জেনারেট — 'N' + ৯-ডিজিট; লোকাল আইটেমদের সাথে সংঘর্ষ-যাচাই */
   async function genBarcode(): Promise<void> {
@@ -162,6 +191,8 @@ function ItemFormInner({ item: editingItem, categories }: { item: ItemRec | null
 
     setSaving(true);
     try {
+      let savedRec: ItemRec;
+      let stockMsg = '';
       if (editingItem) {
         const rec = dirty({
           ...editingItem,
@@ -175,7 +206,7 @@ function ItemFormInner({ item: editingItem, categories }: { item: ItemRec | null
         });
         await db.items.put(rec);
         await audit('update', 'Item', rec.id, { before: { nameBn: editingItem.nameBn, wholesaleRate: editingItem.wholesaleRate }, after: { nameBn, wholesaleRate: ws } });
-        showToast('তথ্য আপডেট হয়েছে / Item updated!');
+        savedRec = rec;
       } else {
         const now = new Date().toISOString();
         const rec: ItemRec = {
@@ -189,8 +220,33 @@ function ItemFormInner({ item: editingItem, categories }: { item: ItemRec | null
         };
         await db.items.put(dirty(rec));
         await audit('create', 'Item', rec.id, { after: { nameBn, wholesaleRate: ws } });
-        showToast('নতুন আইটেম যুক্ত হয়েছে / New item added!');
+        savedRec = rec;
       }
+
+      // ---------- ফর্ম থেকে সরাসরি স্টক সেট/বদল (লেজার-সুরক্ষিত) ----------
+      //  • নতুন আইটেম: প্রারম্ভিক স্টক (opening) — adjust_in মুভমেন্ট
+      //  • এডিট: সংখ্যা বদলালে পার্থক্যটুকু অ্যাডজাস্টমেন্ট-মুভমেন্ট
+      //    (কিছু না ছুঁলে আগের স্টক অক্ষত থাকে — অ্যাডজাস্টমেন্ট-ইতিহাস হারায় না)
+      if (canStockEdit) {
+        const nStock = f.stockQty.trim() === '' ? NaN : parseFloat(f.stockQty);
+        const baseline = editingItem ? (currentStock ?? 0) : 0;
+        const changed = !Number.isNaN(nStock) && Math.abs(nStock - baseline) > 0.00005
+          && (!editingItem || baseline > 0 || nStock > 0 || nStock < 0);
+        if (changed) {
+          try {
+            const loc = activeLocationOr(useStockStore.getState().active);
+            await setOpeningStock(savedRec, loc, Math.round(nStock * 10000) / 10000);
+            stockMsg = editingItem
+              ? `স্টক বদলানো হলো: ${Math.round(nStock * 100) / 100} ${baseUnitLabel(f.itemSystem)}`
+              : `প্রারম্ভিক স্টক: ${Math.round(nStock * 100) / 100} ${baseUnitLabel(f.itemSystem)}`;
+          } catch {
+            showToast('স্টক লেখা যায়নি — অন্যান্য তথ্য সেভ হয়েছে', 'error');
+          }
+        }
+      }
+
+      if (!editingItem) showToast('নতুন আইটেম যুক্ত হয়েছে / New item added!');
+      if (stockMsg) showToast(editingItem ? `তথ্য আপডেট + ${stockMsg}` : `নতুন আইটেম যুক্ত হয়েছে — ${stockMsg}`);
       setOpenModal(null);
       useUIStore.getState().setEditingItem(null);
     } finally { setSaving(false); }
@@ -267,6 +323,43 @@ function ItemFormInner({ item: editingItem, categories }: { item: ItemRec | null
       <div className="form-group">
         <label>ন্যূনতম স্টক (কম হলে অ্যালার্ট+অর্ডারলিস্ট) — বেস ইউনিটে</label>
         <input type="number" step="any" min="0" className="form-control" value={f.minQty} onChange={(e) => set({ minQty: e.target.value })} placeholder="খালি = অ্যালার্ট নেই" />
+      </div>
+
+      {/* ফর্ম থেকেই স্টক সেট/বদল — অ্যাকটিভ লোকেশনে, লেজার-সুরক্ষিত */}
+      <div className="stock-quick-box">
+        <div className="sq-head">📦 স্টক — {locLabel || 'লোকেশন'}</div>
+        {canStockEdit ? (
+          <>
+            <div className="form-row-2" style={{ marginBottom: 0 }}>
+              <div className="form-group">
+                <label>{editingItem ? 'বর্তমান স্টক বদলান' : 'প্রারম্ভিক স্টক'} ({baseUnitLabel(f.itemSystem)})</label>
+                <input
+                  type="number" step="any" min="0" className="form-control" value={f.stockQty}
+                  onChange={(e) => set({ stockQty: e.target.value })}
+                  placeholder={editingItem ? 'বর্তমান সংখ্যা' : 'খালি = ০'}
+                />
+              </div>
+              <div className="form-group sq-side">
+                <label>&nbsp;</label>
+                <div className="sq-balance">
+                  {currentStock !== null ? `${Math.round(currentStock * 100) / 100} ${baseUnitLabel(f.itemSystem)}` : '…'}
+                </div>
+                <div className="sq-side-note">এখন আছে</div>
+              </div>
+            </div>
+            <div className="sq-hint">
+              {editingItem
+                ? 'সংখ্যা বদলালে পার্থক্যটুকু অ্যাডজাস্টমেন্ট হিসেবে স্টক-লেজারে জমা হবে — আগের হিসাব হারে না।'
+                : `নতুন আইটেমে শুরুতে যত ${baseUnitLabel(f.itemSystem)} আছে তা লিখুন — খালি রাখলে ০।`}
+            </div>
+          </>
+        ) : (
+          <div className="sq-hint">
+            {currentStock !== null
+              ? `বর্তমান স্টক: ${Math.round(currentStock * 100) / 100} ${baseUnitLabel(f.itemSystem)} — বদলানোর অনুমতি নেই`
+              : 'স্টক দেখার অনুমতি নেই'}
+          </div>
+        )}
       </div>
 
       <div className="form-row-2">
